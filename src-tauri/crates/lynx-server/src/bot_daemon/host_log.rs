@@ -24,6 +24,8 @@ struct Live {
     background: Vec<String>,
     /// The workers at work for this conversation, as (session, role).
     workers: Vec<(String, String)>,
+    /// The conversation that started it, when it is a worker.
+    parent: Option<String>,
     /// The block of text still streaming: history saves it only when it ends.
     partial: Option<ChatEvent>,
     /// Permissions and questions nobody answered. They never expire.
@@ -71,14 +73,12 @@ impl HostLog {
     }
 
     fn push(&self, state: &mut State, session: &str, update: HostUpdate) {
-        // shortcut: the desktop has no screen for a host's workers, so only their busy state is kept.
-        if session.starts_with(worker_runs::PREFIX) {
-            return;
-        }
+        let parent = state.live.get(session).and_then(|live| live.parent.clone());
         state.seq += 1;
         state.kept.push_back(HostEvent {
             seq: state.seq,
             session: session.to_owned(),
+            parent,
             update,
         });
         while state.kept.len() > KEPT {
@@ -157,13 +157,20 @@ impl HostLog {
         }
     }
 
+    /// The conversations with something to answer; a worker's counts as its conversation's.
     pub(super) fn waiting(&self, prefix: &str) -> Vec<String> {
-        self.state()
+        let mut waiting: Vec<String> = self
+            .state()
             .live
             .iter()
-            .filter(|(session, live)| session.starts_with(prefix) && !live.asked.is_empty())
-            .map(|(session, _)| session.clone())
-            .collect()
+            .filter(|(_, live)| !live.asked.is_empty())
+            .map(|(session, live)| live.parent.as_ref().unwrap_or(session))
+            .filter(|session| session.starts_with(prefix))
+            .cloned()
+            .collect();
+        waiting.sort();
+        waiting.dedup();
+        waiting
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -258,13 +265,22 @@ impl ChatHost for HostLog {
 
     fn worker_started(&self, started: WorkerStarted) {
         let mut state = self.state();
+        let worker = state.live.entry(started.session.clone()).or_default();
+        worker.parent = Some(started.parent.clone());
+        worker.busy = true;
         let live = state.live.entry(started.parent.clone()).or_default();
         live.workers
             .retain(|(session, _)| *session != started.session);
-        live.workers.push((started.session, started.role));
+        live.workers
+            .push((started.session.clone(), started.role.clone()));
         let tasks = live.tasks();
+        let parent = started.parent.clone();
+        let update = HostUpdate::Worker {
+            started: Box::new(started),
+        };
+        self.push(&mut state, &parent, update);
         let event = ChatEvent::Background { tasks };
-        self.push(&mut state, &started.parent, HostUpdate::Event { event });
+        self.push(&mut state, &parent, HostUpdate::Event { event });
     }
 
     fn report(&self, session: &str, failed: bool, summary: &str) -> Result<(), String> {

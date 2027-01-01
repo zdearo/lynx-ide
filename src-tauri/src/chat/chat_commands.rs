@@ -26,6 +26,7 @@ use crate::bots::channel_chat::ChannelChat;
 use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
+use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
 use crate::error::{AppError, IpcError};
@@ -822,12 +823,16 @@ fn asking(channels: &ChannelRuns, session: String, card: u32) -> Result<(String,
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_worker_stop(
+    app: AppHandle,
     session: String,
     member: String,
     orchestration: State<'_, Arc<Orchestration>>,
 ) -> Result<(), IpcError> {
     let orchestration = Arc::clone(&orchestration);
     run_blocking(move || {
+        if let Some((host, session)) = host_bots::route(&session) {
+            return host_workers::stop(&app, &host, &session, member);
+        }
         orchestration
             .stop_worker(&session, &member)
             .map_err(AppError::from)

@@ -308,9 +308,6 @@ impl Daemon {
         let daemon = slot.clone();
         let sessions = Arc::new(ChatSessions::new(dir.to_owned(), move |session, event| {
             if let Some(daemon) = daemon.get().and_then(Weak::upgrade) {
-                if workers::unattended(&daemon, session, &event) {
-                    return;
-                }
                 let ended = matches!(event, ChatEvent::TurnEnded { .. });
                 {
                     let _relay = daemon.relay.lock().unwrap_or_else(PoisonError::into_inner);
@@ -646,10 +643,9 @@ impl Daemon {
                 Ok(Value::Null)
             }
             BotRequest::History { session, before } => {
-                self.bot_of(&session)?;
+                workers::bot_of(self, &session)?;
                 let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut page = self.chat.history.page(&session, before).map_err(failure)?;
-                page.items = workers::without_cards(&page.items).map_err(failure)?;
+                let page = self.chat.history.page(&session, before).map_err(failure)?;
                 let queue = database
                     .queued_chat_messages()
                     .map_err(failure)?
@@ -665,6 +661,7 @@ impl Daemon {
                         Vec::new()
                     },
                     cursor,
+                    workers: workers::records(self, &session)?,
                 })
             }
             BotRequest::Send {
@@ -724,6 +721,7 @@ impl Daemon {
                     .sessions
                     .answer(&session, permission, choice)
                     .map_err(failure)?;
+                self.chat.runs.resumed(&session);
                 self.log.answered(&session, permission);
                 Ok(Value::Null)
             }
@@ -736,6 +734,7 @@ impl Daemon {
                     .sessions
                     .reply(&session, question, answers)
                     .map_err(failure)?;
+                self.chat.runs.resumed(&session);
                 self.log.answered(&session, question);
                 Ok(Value::Null)
             }
@@ -743,6 +742,13 @@ impl Daemon {
                 self.chat.sessions.cancel(&session).map_err(failure)?;
                 workers::stop(self, &session)?;
                 Ok(Value::Null)
+            }
+            BotRequest::StopWorker { session, member } => {
+                workers::stop_one(self, &session, &member)?;
+                Ok(Value::Null)
+            }
+            BotRequest::Work { id, origin } => {
+                serde_json::to_value(workers::work(self, &id, origin.as_deref())?)
             }
             BotRequest::Events {
                 epoch,

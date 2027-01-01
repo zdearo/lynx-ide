@@ -12,17 +12,18 @@ use lynx_core::agents::skill_file;
 use lynx_core::bots::bot_profile::BotTools;
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{bot_folder, bot_memory, bot_topics};
+use lynx_core::chat::ChatMode;
 use lynx_core::chat::chat_dispatch::ChatDispatch;
 use lynx_core::chat::chat_sessions::{ChatAgent, Opener};
 use lynx_core::chat::conversation_key::{SessionKey, bot_of_session};
 use lynx_core::chat::worker_runs::{self, WorkerSpec};
-use lynx_core::chat::{ChatEvent, ChatMode};
 use lynx_core::git::{land, worktree_manager};
-use lynx_core::orchestration::bot_work::WorkSessionState;
+use lynx_core::orchestration::bot_work::{self, BotWorkItem, WorkSessionState};
 use lynx_core::orchestration::reports::ReportSource;
 use lynx_core::orchestration::service::{ChatWorker, Orchestration, WorkerHost};
 use lynx_core::orchestration::{AgentEffort, OrchestrationConfig, ProjectTarget, tools};
 use lynx_core::private_file;
+use lynx_core::storage::ChatRecord;
 use serde_json::{Value, json};
 
 use super::Daemon;
@@ -32,8 +33,6 @@ use crate::{browser_tools, chat_host};
 const SETUP: &str = "host-setup.json";
 const LIST: &str = "bot_list_workspaces";
 const BROWSER: &str = "browser_";
-/// What a worker is answered when it asks: no screen shows its questions.
-const NOBODY: &str = "Nobody can answer a question on this host. Decide yourself, or say what you need in your final answer.";
 
 const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. Este bot mora num host SSH: os projetos são os registrados nessa máquina, os workers são Claude Code, Codex ou OpenCode (para delegar, chame lynx_member_add com target.projectId, de bot_list_workspaces) e não há navegador, emulador, terminais nem pedidos de acesso. Não altere código diretamente: delegue aos workers. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
 
@@ -146,37 +145,6 @@ pub(super) fn connect(daemon: &Arc<Daemon>, tools: &Tools, cut: &[String]) {
     }));
 }
 
-/// Answers what a worker asks, since no screen on any machine shows it. True when `event` was one.
-pub(super) fn unattended(daemon: &Arc<Daemon>, session: &str, event: &ChatEvent) -> bool {
-    if !session.starts_with(worker_runs::PREFIX) {
-        return false;
-    }
-    let (daemon, session) = (daemon.clone(), session.to_owned());
-    match event {
-        ChatEvent::Question { id, questions } => {
-            let (id, answers) = (*id, vec![vec![NOBODY.to_owned()]; questions.len()]);
-            std::thread::spawn(move || {
-                if let Err(error) = daemon.chat.sessions.reply(&session, id, answers) {
-                    eprintln!("could not answer a worker's question: {error}");
-                }
-            });
-        }
-        // Refused: the last choice is the one that says no.
-        ChatEvent::Permission { id, choices, .. } => {
-            let (id, Some(no)) = (*id, choices.last().map(|choice| choice.id.clone())) else {
-                return false;
-            };
-            std::thread::spawn(move || {
-                if let Err(error) = daemon.chat.sessions.answer(&session, id, no) {
-                    eprintln!("could not refuse a worker's permission: {error}");
-                }
-            });
-        }
-        _ => return false,
-    }
-    true
-}
-
 fn workers_of(daemon: &Daemon, session: &str) -> Result<Vec<String>, String> {
     daemon
         .chat
@@ -184,13 +152,6 @@ fn workers_of(daemon: &Daemon, session: &str) -> Result<Vec<String>, String> {
         .database()
         .chat_workers(session)
         .map_err(|error| error.to_string())
-}
-
-/// The desktop has no way to open a host's worker, so its card does not go either.
-pub(super) fn without_cards(items: &str) -> Result<String, serde_json::Error> {
-    let mut items: Vec<Value> = serde_json::from_str(items)?;
-    items.retain(|item| item["kind"] != "worker");
-    serde_json::to_string(&items)
 }
 
 /// The project conversation `session` is, or whose worker it is.
@@ -232,7 +193,61 @@ pub(super) fn forget(daemon: &Daemon, session: &str) -> Result<(), crate::rpc::R
     Ok(())
 }
 
-/// Stop on a bot's conversation reaches who it put to work: nothing else on a screen can.
+/// The bot of a conversation the desktop may read: one of the bot's, or a worker of one.
+pub(super) fn bot_of(daemon: &Daemon, session: &str) -> Result<String, crate::rpc::RpcFailure> {
+    if !session.starts_with(worker_runs::PREFIX) {
+        return daemon.bot_of(session);
+    }
+    let parent = daemon.chat.history.database().chat_parent(session);
+    match parent.map_err(super::failure)? {
+        Some((parent, _)) => daemon.bot_of(&parent),
+        None => Err(super::failure("That is not a bot's worker.")),
+    }
+}
+
+/// Who a conversation put to work, for the desktop to draw them.
+pub(super) fn records(
+    daemon: &Daemon,
+    session: &str,
+) -> Result<Vec<ChatRecord>, crate::rpc::RpcFailure> {
+    let mut all = daemon.chat.history.list().map_err(super::failure)?;
+    all.retain(|chat| chat.parent.as_deref() == Some(session));
+    Ok(all)
+}
+
+/// The person stops one worker of a conversation.
+pub(super) fn stop_one(
+    daemon: &Daemon,
+    session: &str,
+    member: &str,
+) -> Result<(), crate::rpc::RpcFailure> {
+    daemon.bot_of(session)?;
+    let orchestration = daemon.log.orchestration.get();
+    orchestration
+        .ok_or_else(|| super::failure("The orchestration is not ready."))?
+        .stop_worker(session, member)
+        .map(|_| ())
+        .map_err(super::failure)
+}
+
+/// The Work view of a bot, or of one of its conversations.
+pub(super) fn work(
+    daemon: &Daemon,
+    bot: &str,
+    origin: Option<&str>,
+) -> Result<Vec<BotWorkItem>, crate::rpc::RpcFailure> {
+    daemon.folder(bot)?;
+    let Some(orchestration) = daemon.log.orchestration.get() else {
+        return Ok(Vec::new());
+    };
+    let mut work = orchestration
+        .bot_work(bot, origin)
+        .map_err(super::failure)?;
+    bot_work::with_launch(&mut work, daemon.chat.history.database()).map_err(super::failure)?;
+    Ok(work)
+}
+
+/// Stop on a bot's conversation reaches who it put to work.
 ///
 /// shortcut: a `lynx_worker_start` already in flight may still start one; stop again for that.
 pub(super) fn stop(daemon: &Daemon, session: &str) -> Result<(), crate::rpc::RpcFailure> {

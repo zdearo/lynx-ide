@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::agents::activity::AgentStatus;
+use crate::storage::{Database, DatabaseError};
 use crate::team::team_model::{DispatchState, MessageKind, TaskState};
 use crate::team::team_work::TeamWork;
 use crate::unix_secs::UnixSecs;
@@ -62,6 +63,17 @@ pub struct BotWorkItem {
     /// The agent and model of the member's latest worker conversation, filled by who reads the chats.
     pub agent: Option<String>,
     pub model: Option<String>,
+}
+
+/// Fills the agent and model each member's latest worker conversation had.
+pub fn with_launch(items: &mut [BotWorkItem], database: &Database) -> Result<(), DatabaseError> {
+    for item in items {
+        if let Some((agent, model)) = database.chat_member_launch(&item.member_id)? {
+            item.agent = Some(agent);
+            item.model = model;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn project(work: TeamWork, session: WorkSessionState) -> BotWorkItem {

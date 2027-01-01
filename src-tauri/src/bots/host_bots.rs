@@ -11,6 +11,7 @@ use lynx_core::bots::bot_connections::{ConnectionAction, ConnectionUpdate};
 use lynx_core::bots::bot_memory::MemoryView;
 use lynx_core::bots::bot_move::MoveRequest;
 use lynx_core::bots::bot_triggers::{BotTriggerView, HeldTrigger, TriggerRequest};
+use lynx_core::chat::worker_runs;
 use lynx_core::private_file;
 use lynx_server::bot_rpc::{
     BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostThread,
@@ -25,6 +26,7 @@ use uuid::Uuid;
 use super::bot_folder::{BotDetail, BotSummary, NewBot};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bots_events::RemoteChatReset;
+use super::host_workers;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
 use crate::error::{AppError, IpcError};
 use crate::persistence::{ChatActivity, ChatPage};
@@ -43,13 +45,21 @@ pub fn split(bot: &str) -> Option<(&str, &str)> {
 }
 
 /// The host and its own name for a conversation of the screen; none for one of this machine.
+/// A host's worker is `worker-<id>@<host>` on screen.
 pub fn route(session: &str) -> Option<(String, String)> {
+    if session.starts_with(worker_runs::PREFIX) {
+        let (worker, host) = split(session)?;
+        return Some((host.to_owned(), worker.to_owned()));
+    }
     let (id, thread) = session.strip_prefix("bot:")?.split_once(':')?;
     let (bot, host) = split(id)?;
     Some((host.to_owned(), format!("bot:{bot}:{thread}")))
 }
 
-fn shown(host: &str, session: &str) -> String {
+pub(super) fn shown(host: &str, session: &str) -> String {
+    if session.starts_with(worker_runs::PREFIX) {
+        return format!("{session}@{host}");
+    }
     match session
         .strip_prefix("bot:")
         .and_then(|rest| rest.split_once(':'))
@@ -109,7 +119,7 @@ impl HostBots {
     }
 }
 
-fn call<T: serde::de::DeserializeOwned>(
+pub(super) fn call<T: serde::de::DeserializeOwned>(
     app: &AppHandle,
     host: &str,
     request: BotRequest,
@@ -452,7 +462,8 @@ pub fn history(
         session: session.to_owned(),
         before,
     };
-    let history: HostHistory = call(app, host, request)?;
+    let mut history: HostHistory = call(app, host, request)?;
+    host_workers::show(app, host, &mut history)?;
     if before.is_none() {
         let name = shown(host, session);
         emit_queue(app, &name, history.queue, None);
@@ -465,7 +476,10 @@ pub fn history(
                 },
             );
         }
-        follow(app, host, session, history.cursor);
+        // A worker's events come with its conversation's.
+        if !session.starts_with(worker_runs::PREFIX) {
+            follow(app, host, session, history.cursor);
+        }
     }
     Ok(history.page)
 }
@@ -604,10 +618,11 @@ fn poll(app: &AppHandle, host: &str) {
             forget(app, host, stale);
             return;
         }
+        let work_changed = host_workers::changes_work(&events.items);
         for item in events.items {
             if follow
                 .after
-                .get(&item.session)
+                .get(item.parent.as_ref().unwrap_or(&item.session))
                 .is_none_or(|seen| item.seq <= *seen)
             {
                 continue;
@@ -616,12 +631,17 @@ fn poll(app: &AppHandle, host: &str) {
             match item.update {
                 HostUpdate::Event { event } => emit(app, ChatSessionEvent { session, event }),
                 HostUpdate::Queue { queue, sent } => emit_queue(app, &session, queue, sent),
+                HostUpdate::Worker { started } => host_workers::started(app, host, *started),
             }
         }
         for session in asked {
             if let Some(seen) = follow.after.get_mut(&session) {
                 *seen = (*seen).max(events.cursor.seq);
             }
+        }
+        drop(follows);
+        if work_changed {
+            host_workers::announce(app);
         }
     }
 }
@@ -637,5 +657,11 @@ mod tests {
         assert_eq!(shown(&host, &session), "bot:ada@h-1:main");
         assert!(route("bot:ada:main").is_none());
         assert!(route("channel:dev").is_none());
+        assert_eq!(shown("h-1", "worker-7"), "worker-7@h-1");
+        assert_eq!(
+            route("worker-7@h-1"),
+            Some(("h-1".to_owned(), "worker-7".to_owned()))
+        );
+        assert!(route("worker-7").is_none());
     }
 }

@@ -1,6 +1,6 @@
 # Remote do Lynx: especificação
 
-Status: **proposta, aguardando aprovação**. Nada disto está implementado além do que o `AGENTS.md` já descreve.
+Status: **aprovada, em implementação**. O que já existe está em `docs/agents/remote.md` e `docs/agents/bots.md`; o que falta, na seção 7.2.
 
 Regra: **um projeto remoto se usa exatamente como um local; a máquina onde ele roda é só um detalhe.** O produto é entregue inteiro, sem versão parcial para a pessoa.
 
@@ -155,7 +155,7 @@ Host de referência: `oracle-a1-lynx` (ARM64, Ubuntu 24.04, 4 núcleos, 23 GB). 
 
 ### Confirmado (31/12/2026)
 
-- Os 3 testes de `real_host_tests.rs` passam: terminal sobrevive à morte do servidor, watcher e reconexão.
+- Os 8 testes de host real passam (`real_host_tests.rs` e `browser_real_host_test.rs`): terminal, watcher, worktrees e reconexão, preview de porta, turno de chat que sobrevive à queda, tela de máquina, token copiado e browser no host.
 - Um processo desligado do SSH continua vivo depois do logout (`Linger=no`).
 - Ida e volta pelo SSH desta máquina: mediana de 14 ms, p90 de 16 ms (30 amostras).
 - `lynx-browser-host` compila em ARM64 com o CEF `linuxarm64` e, sob `xvfb-run`, o `probe` entrega 60 frames/s e 44 verificações ok. Sem tela virtual o Chromium não sobe.
@@ -191,3 +191,10 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 - Desta branch: corpo binário e conexão de volume (protocolo 8), motor ARM64, anexos remotos, chat de projeto dentro do daemon, browser no host, tela de máquinas e contas. O musl no CI é o da branch de bots (`zig`).
 - `chat_host.rs` e `chat_workers.rs` continuam, agora dentro do daemon. Falta trocar os workers do chat de projeto pelo `WorkerRuns` que os bots usam.
 - Depois: o que falta nos bots do host e os testes de falha e carga.
+
+### 7.2 O que falta
+
+- Workers do chat de projeto pelo `WorkerRuns`, com worktree próprio; workers Codex e OpenCode nos bots do host.
+- Bots do host: skills, MCP, ferramentas `browser_*`, ver e parar workers, canais, Work/Files/Connections.
+- Selo e estado da máquina na Home.
+- Etapa 7: os testes de falha e de carga da seção 5.

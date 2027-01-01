@@ -259,6 +259,9 @@ pub fn run() {
             app.manage(Arc::new(bots::host_bots::HostBots::new(
                 bots_dir.with_file_name("remote-bots.json"),
             )));
+            app.manage(Arc::new(bots::host_bridge::HostBridge::new(
+                bots_dir.with_file_name("host-bridge.json"),
+            )));
             app.manage(Arc::new(bots::host_channels::HostChannels::new(
                 bots_dir.with_file_name("remote-channels.json"),
             )));
@@ -301,11 +304,12 @@ pub fn run() {
             }));
             app.manage(bot_chat);
             let channels_dir = lynx_home(app.path().home_dir()?).join("channels");
-            let channel_chat = Arc::new(bots::channel_chat::ChannelChat::new(
-                bots_dir.clone(),
-                channels_dir,
-                claude_cli,
-            ));
+            let channel_chat = Arc::new(
+                bots::channel_chat::ChannelChat::new(bots_dir.clone(), channels_dir, claude_cli)
+                    .with_members(Arc::new(bots::host_bridge::AppMembers(
+                        app.handle().clone(),
+                    ))),
+            );
             // Jev picks who answers when the user turned it on and saved a key; both are read per message.
             let decider_config = Arc::clone(&config);
             channel_chat.attach_decider(Arc::new(bots::jev_decider::JevDecider::new(
@@ -583,6 +587,7 @@ pub fn run() {
                 }),
             );
             app.manage(Arc::clone(&bot_tools));
+            bots::host_bridge::watch(app.handle().clone());
             let chat_sessions = Arc::clone(&app.state::<Arc<chat::chat_sessions::ChatSessions>>());
             let team_screen = app.handle().clone();
             let chat_tools = Arc::new(chat::chat_tools::ChatTools::new(

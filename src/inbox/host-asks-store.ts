@@ -15,8 +15,12 @@ export interface InboxHostAsk {
 export function hostAskPlace(bot: string, ask: HostAsk): InboxHostAsk {
   const thread = ask.session.slice(ask.session.lastIndexOf(":") + 1);
   if (!thread.startsWith("ch-")) return { bot, chat: `bot:${bot}:${thread}` };
-  const host = bot.slice(bot.indexOf("@"));
-  return { bot, chat: `channel:${thread.slice(3)}${host}`, session: thread };
+  const id = thread.slice(3);
+  // A channel this computer keeps, which the host knows as `desk.<id>`.
+  const chat = id.startsWith("desk.")
+    ? `channel:${id.slice(5)}`
+    : `channel:${id}${bot.slice(bot.indexOf("@"))}`;
+  return { bot, chat, session: thread };
 }
 
 /** What bots of hosts asked for, read again when `key` changes. */

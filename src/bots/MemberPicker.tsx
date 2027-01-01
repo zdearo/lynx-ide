@@ -14,11 +14,9 @@ export function MemberPicker({
   bots: BotSummary[];
   value: string[];
   onChange: (members: string[]) => void;
-  /** Set on a channel that exists, which stays on the machine that keeps it. */
+  /** The host that keeps a channel that exists: only its bots can be in it. */
   machine?: string;
 }) {
-  // A channel's bots all live on one machine.
-  const only = machine ?? (value.length ? machineOf(value[0]) : undefined);
   function toggle(id: string) {
     onChange(
       value.includes(id)
@@ -38,10 +36,9 @@ export function MemberPicker({
               key={bot.id}
               type="button"
               aria-pressed={picked}
-              disabled={only !== undefined && machineOf(bot.id) !== only}
               onClick={() => toggle(bot.id)}
               className={cn(
-                "rounded-md px-2.5 py-1 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
+                "rounded-md px-2.5 py-1 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 picked
                   ? "bg-accent text-foreground"
                   : "bg-muted/40 text-muted-foreground",

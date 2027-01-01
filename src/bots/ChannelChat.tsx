@@ -57,7 +57,12 @@ export function ChannelChat({
               key={member}
               bot={member}
               chat={chat}
-              session={`ch-${channel.id.split("@")[0]}`}
+              // A host knows a channel kept here as `desk.<id>`.
+              session={
+                channel.id.includes("@")
+                  ? `ch-${channel.id.split("@")[0]}`
+                  : `ch-desk.${channel.id}`
+              }
             />
           )),
         mark: (

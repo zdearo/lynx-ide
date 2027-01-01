@@ -14,7 +14,7 @@ use super::channel_chat::{
 use crate::chat::chat_dispatch::ChatDispatch;
 use crate::chat::chat_queue::Outgoing;
 use crate::chat::chat_sessions::{ChatAgent, ChatChoice};
-use crate::chat::conversation_key::{ConversationKey, SessionKey};
+use crate::chat::conversation_key::{ConversationKey, SessionKey, channel_label};
 use crate::chat::{ChatError, ChatEvent, ChatMode, Prompt};
 use crate::storage::DatabaseError;
 
@@ -254,6 +254,21 @@ fn failure(text: String) -> ClaudeAnswer {
     }
 }
 
+/// Members that run on another machine, `<bot>@<host>`. What their agent says there comes back
+/// through `ChannelDesk::relay`.
+pub trait RemoteMembers: Send + Sync {
+    /// Starts the member's turn on its machine.
+    fn send(
+        &self,
+        channel: &str,
+        bot: &str,
+        briefing: &Briefing,
+        mode: Option<ChatMode>,
+    ) -> Result<(), String>;
+    /// Stops the turn of a member's session.
+    fn cancel(&self, session: &SessionKey);
+}
+
 /// The channels of one machine: who is speaking, and the chat loop that carries it. The desktop and
 /// a host's daemon each have one.
 #[derive(Clone)]
@@ -261,6 +276,8 @@ pub struct ChannelDesk {
     pub chat: Arc<ChannelChat>,
     pub runs: Arc<ChannelRuns>,
     pub dispatch: ChatDispatch,
+    /// How the members of other machines are reached; a host's daemon has none.
+    pub remote: Option<Arc<dyn RemoteMembers>>,
 }
 
 impl ChannelDesk {
@@ -439,7 +456,18 @@ impl ChannelDesk {
                 done,
             },
         );
-        if let Err(error) = self.send(id, &session, briefing, mode) {
+        let sent = match &self.remote {
+            Some(remote) if bot.contains('@') => {
+                let sent = remote.send(id, bot, briefing, mode);
+                // Stopped while the machine was still being reached.
+                if sent.is_ok() && self.chat.stopped(id) {
+                    remote.cancel(&SessionKey::of(bot, &channel_label(id)));
+                }
+                sent
+            }
+            _ => self.send(id, &session, briefing, mode),
+        };
+        if let Err(error) = sent {
             runs.forget(&session);
             return failure(error);
         }
@@ -453,7 +481,7 @@ impl ChannelDesk {
 
     /// Sends a member its turn: only what is new when its agent takes up its own conversation, and
     /// all of it when the conversation starts now.
-    fn send(
+    pub fn send(
         &self,
         id: &str,
         session: &str,
@@ -521,10 +549,17 @@ impl ChannelDesk {
     /// The person stops a channel: who is writing, and who was waiting.
     pub fn stop(&self, id: &str) -> Result<(), ChatError> {
         self.chat.stop(id);
-        match self.runs.speaker(id) {
-            Some(session) => self.dispatch.sessions.cancel(&session),
-            None => Ok(()),
+        let Some(session) = self.runs.speaker(id) else {
+            return Ok(());
+        };
+        if let Some(remote) = &self.remote
+            && let Ok(key) = session.parse::<SessionKey>()
+            && key.bot().contains('@')
+        {
+            remote.cancel(&key);
+            return Ok(());
         }
+        self.dispatch.sessions.cancel(&session)
     }
 
     /// Forgets a member's session and what was waiting for it; the caller ends the session itself.

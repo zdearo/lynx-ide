@@ -1,8 +1,7 @@
 //! Channels whose bots all live on one SSH host: the host keeps and runs them, and this computer
 //! passes on what the person does. On screen one is `<channel>@<host>`, with members
-//! `<bot>@<host>`; its conversation goes the way a host bot's does (`host_bots.rs`).
-//!
-//! shortcut: a channel takes bots of one machine only; the bridge between machines lifts that.
+//! `<bot>@<host>`; its conversation goes the way a host bot's does (`host_bots.rs`). A channel with
+//! bots of more than one machine is kept here instead (`host_bridge.rs`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,12 +15,12 @@ use tauri::{AppHandle, Manager};
 
 use super::bot_folder::BotsRoot;
 use super::channel::{ChannelSummary, NewChannel};
-use super::{host_bots, jev_key};
+use super::{host_bots, host_bridge, jev_key};
 use crate::config::config_store::ConfigStore;
 use crate::error::AppError;
 use crate::remote::RemoteState;
 
-const ONE_MACHINE: &str = "A channel takes bots of one machine only, for now";
+const STAYS: &str = "This channel lives on a host and takes only that host's bots";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Known {
@@ -89,20 +88,17 @@ fn listed(host: &str, channel: ChannelSummary) -> ChannelSummary {
     }
 }
 
-/// The host of every member and their names there; none when they are all of this machine.
-fn on_one_host(members: &[String]) -> Result<Option<(String, Vec<String>)>, AppError> {
-    let Some(host) = members.iter().find_map(|id| host_bots::split(id)) else {
-        return Ok(None);
-    };
-    let host = host.1.to_owned();
+/// The host every member lives on and their names there; none for a channel this computer keeps.
+fn on_one_host(members: &[String]) -> Option<(String, Vec<String>)> {
+    let host = host_bots::split(members.first()?)?.1.to_owned();
     let names = members
         .iter()
         .map(|id| match host_bots::split(id) {
-            Some((bot, other)) if other == host => Ok(bot.to_owned()),
-            _ => Err(AppError::ChangeRefused(ONE_MACHINE)),
+            Some((bot, other)) if other == host => Some(bot.to_owned()),
+            _ => None,
         })
-        .collect::<Result<_, _>>()?;
-    Ok(Some((host, names)))
+        .collect::<Option<_>>()?;
+    Some((host, names))
 }
 
 fn call<T: serde::de::DeserializeOwned>(
@@ -145,7 +141,7 @@ pub fn refresh(app: &AppHandle, host: &str) -> Result<Vec<String>, AppError> {
 
 /// Makes the channel on its members' host; none when they are bots of this computer.
 pub fn create(app: &AppHandle, channel: &NewChannel) -> Result<Option<ChannelSummary>, AppError> {
-    let Some((host, members)) = on_one_host(&channel.members)? else {
+    let Some((host, members)) = on_one_host(&channel.members) else {
         return Ok(None);
     };
     let request = ChannelRequest::Create {
@@ -166,10 +162,10 @@ pub fn update_members(
     id: &str,
     members: &[String],
 ) -> Result<ChannelSummary, AppError> {
-    let members = match on_one_host(members)? {
+    let members = match on_one_host(members) {
         Some((other, members)) if other == host => members,
         None if members.is_empty() => Vec::new(),
-        _ => return Err(AppError::ChangeRefused(ONE_MACHINE)),
+        _ => return Err(AppError::ChangeRefused(STAYS)),
     };
     let request = ChannelRequest::UpdateMembers {
         id: id.to_owned(),
@@ -209,11 +205,11 @@ pub fn before_send(app: &AppHandle, host: &str, session: &str) -> Result<(), App
 pub fn shown_event(host: &str, event: ChatEvent) -> ChatEvent {
     match event {
         ChatEvent::Speaker { bot } => ChatEvent::Speaker {
-            bot: format!("{bot}@{host}"),
+            bot: host_bridge::shown_bot(host, &bot),
         },
         ChatEvent::Private { bot, peer, sent } => ChatEvent::Private {
-            bot: format!("{bot}@{host}"),
-            peer: format!("{peer}@{host}"),
+            bot: host_bridge::shown_bot(host, &bot),
+            peer: host_bridge::shown_bot(host, &peer),
             sent,
         },
         event => event,
@@ -232,7 +228,7 @@ pub fn shown_items(host: &str, items: String) -> String {
         }
         for field in ["bot", "peer"] {
             if let Some(bot) = item[field].as_str() {
-                item[field] = format!("{bot}@{host}").into();
+                item[field] = host_bridge::shown_bot(host, bot).into();
                 changed = true;
             }
         }
@@ -248,19 +244,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_host_channel_takes_bots_of_that_host_only() {
+    fn a_channel_of_one_host_lives_there_and_a_mixed_one_here() {
         let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-        assert!(
-            on_one_host(&ids(&["ada", "bento"]))
-                .expect("local")
-                .is_none()
-        );
-        let (host, names) = on_one_host(&ids(&["ada@h", "bento@h"]))
-            .expect("one host")
-            .expect("on a host");
+        let (host, names) = on_one_host(&ids(&["ada@h", "bento@h"])).expect("on a host");
         assert_eq!((host.as_str(), names), ("h", ids(&["ada", "bento"])));
-        assert!(on_one_host(&ids(&["ada@h", "bento"])).is_err());
-        assert!(on_one_host(&ids(&["ada@h", "bento@i"])).is_err());
+        for here in [
+            ids(&["ada", "bento"]),
+            ids(&["ada@h", "bento"]),
+            ids(&["ada@h", "bento@i"]),
+            ids(&[]),
+        ] {
+            assert!(on_one_host(&here).is_none(), "{here:?}");
+        }
     }
 
     #[test]

@@ -30,4 +30,15 @@ describe("a host's bots on screen", () => {
     expect(pairOf("dm.ada.bento")).toEqual(["ada", "bento"]);
     expect(pairOf("dev@h")).toBeUndefined();
   });
+
+  it("names a pair and a channel that join machines", () => {
+    expect(pairId(["bento@h", "ada"])).toBe("dm.ada.bento+h");
+    expect(pairOf("dm.ada.bento+h")).toEqual(["ada", "bento@h"]);
+    expect(pairId(["bento@i", "ada@h"])).toBe("dm.ada+h.bento+i");
+    expect(hostAskPlace("ada@h", ask("bot:ada:ch-desk.dev"))).toEqual({
+      bot: "ada@h",
+      chat: "channel:dev",
+      session: "ch-desk.dev",
+    });
+  });
 });

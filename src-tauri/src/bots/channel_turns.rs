@@ -14,6 +14,7 @@ use super::bot_private::PrivateMessages;
 use super::bot_private_app::AppPrivate;
 use super::channel_chat::ChannelChat;
 use super::conversation_key::SessionKey;
+use super::host_bridge::AppRemoteMembers;
 use crate::chat::chat_commands;
 use crate::chat::chat_history::ChatHistory;
 use crate::persistence::{ChatPart, ImportedChat, ImportedMessage};
@@ -23,6 +24,7 @@ pub fn desk(app: &AppHandle) -> ChannelDesk {
         chat: Arc::clone(&app.state::<Arc<ChannelChat>>()),
         runs: Arc::clone(&app.state::<Arc<ChannelRuns>>()),
         dispatch: chat_commands::dispatcher(app),
+        remote: Some(Arc::new(AppRemoteMembers(app.clone()))),
     }
 }
 

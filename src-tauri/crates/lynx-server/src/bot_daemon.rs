@@ -2,6 +2,7 @@
 //! connection, so a turn goes on with the desktop away. It runs the same chat loop as the desktop
 //! and keeps what happened in a numbered log the desktop reads from where it stopped.
 
+mod bridge;
 mod channels;
 mod commands;
 mod host_log;
@@ -267,6 +268,8 @@ pub(crate) struct Daemon {
     rules: Arc<McpPolicyStore>,
     /// Held while the waiting requests are changed.
     asking: Mutex<()>,
+    /// Held while the bridge's queue is changed.
+    bridging: Mutex<()>,
     pub(crate) chat: ChatDispatch,
     /// What the shells of every agent here reach with `--cli`.
     pub(crate) hub: HookHub,
@@ -355,6 +358,7 @@ impl Daemon {
             bots,
             rules,
             asking: Mutex::default(),
+            bridging: Mutex::default(),
             chat: ChatDispatch {
                 history,
                 sessions,
@@ -447,6 +451,8 @@ impl Daemon {
         let mut threads: Vec<HostThread> = chats
             .map_err(failure)?
             .into_iter()
+            // What it said as a member of a channel is not a conversation of its own.
+            .filter(|chat| !chat.id[prefix.len()..].starts_with("ch-"))
             .filter_map(|chat| {
                 Some(HostThread {
                     id: chat.id.strip_prefix(&prefix)?.to_owned(),
@@ -813,6 +819,7 @@ impl Daemon {
                 Duration::from_millis(u64::from(wait_ms.min(20_000))),
             )),
             BotRequest::Channel { request } => return self.channel_request(request),
+            BotRequest::Bridge { request } => return self.bridge_request(request),
             BotRequest::Private => serde_json::to_value(self.private_state()),
             BotRequest::Upload { text } => serde_json::to_value(self.upload(&text)?),
             BotRequest::Move { request } => return self.move_step(request),

@@ -118,7 +118,7 @@ In a Claude bot's settings, **Where it lives** moves it between this computer an
 
 A channel is a conversation between you and a few bots. Whoever you mention with `@` answers; with no mention, Lynx chooses. Each answer shows the bot's name and avatar, and a bot can hand the turn on by mentioning another. **Stop** ends the whole queue. Older history is copied on first opening, and the original files stay as they are. Channels do not take images.
 
-A channel can also hold [bots of an SSH host](#a-bot-on-an-ssh-host), as long as they all live on the same machine. The channel and its conversation stay there and go on with Lynx closed. Mixing machines, or bots of this computer with host bots, is not possible yet. With **Jev** on, its key goes to the host over SSH along with the message and is kept in a file only your account reads; the next message you send with Jev off removes it.
+A channel can also hold [bots of an SSH host](#a-bot-on-an-ssh-host). When they all live on the same machine, the channel and its conversation stay there and go on with Lynx closed. A channel that mixes machines, or bots of this computer with host bots, stays on this computer: host bots answer from their machine, and the channel only moves while Lynx is open and the host is reachable. With **Jev** on, its key goes to the host over SSH along with the message and is kept in a file only your account reads; the next message you send with Jev off removes it.
 
 ## Messages between bots
 
@@ -126,7 +126,7 @@ The bots on this computer can call on each other and talk privately, one pair at
 
 Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
 
-After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files, Bots on an SSH host do the same among those living on the same machine; not across machines yet.
+After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files. Bots on different machines write to each other too: this computer carries the message across and keeps the conversation. With Lynx closed, what a host bot sends to another machine waits on its host and is delivered when you open Lynx. If the receiving machine is out of reach, the sender is told there was no answer.
 
 ## Memory
 

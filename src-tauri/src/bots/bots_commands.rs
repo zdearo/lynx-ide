@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_bridge;
 use super::host_channels;
 use super::host_workers;
 use super::jev_decider::{self, JevTest};
@@ -1086,16 +1087,13 @@ pub async fn channels_update_members(
         if let Some((id, host)) = host_channels::split(&id) {
             return host_channels::update_members(&app, host, id, &members);
         }
-        // A local channel takes no bot of a host.
-        if members.iter().any(|bot| host_bots::split(bot).is_some()) {
-            return Err(BotError::InvalidChannel.into());
-        }
         let before = chat.folder(&id)?.1.members;
         let updated = chat.update_members(&id, members)?;
         // A member that left takes its session with it; if it comes back it is told everything.
         for gone in before.iter().filter(|bot| !updated.members.contains(bot)) {
             let session = SessionKey::of(gone, &channel_label(&id)).to_string();
             forget_in_core(&app, &bots, &session, Some(&session));
+            host_bridge::leave(&app, gone, &id);
         }
         Ok::<_, AppError>(updated)
     })
@@ -1116,6 +1114,9 @@ pub async fn bots_delete(
         let (bot, host) = (bot.to_owned(), host.to_owned());
         return run_blocking(move || {
             host_bots::delete(&handle, &host, &bot)?;
+            let id = format!("{bot}@{host}");
+            let pairs = handle.state::<Arc<PrivateMessages>>().pairs_of(&[&id]);
+            forget_pairs(&handle, &chat, &id, &pairs);
             // Its private conversations went with it.
             host_bots::private_changed(&handle);
             Ok::<_, AppError>(())
@@ -1136,6 +1137,7 @@ fn forget_pairs(app: &AppHandle, chat: &BotChat, id: &str, pairs: &[String]) {
             continue;
         };
         let other = if a == id { b } else { a };
+        host_bridge::leave(app, &other, pair);
         if let Err(error) = app.state::<Arc<ChannelChat>>().delete(pair) {
             log::error!("could not remove a private conversation: {error}");
         }
@@ -1910,7 +1912,11 @@ pub async fn channels_delete(
         if app.state::<Arc<ChannelRuns>>().writing(&id) {
             return Err(BotError::ChannelBusy.into());
         }
+        let members = chat.folder(&id)?.1.members;
         chat.delete(&id)?;
+        for bot in &members {
+            host_bridge::leave(&app, bot, &id);
+        }
         // The members' sessions, including those of bots that had already left or been deleted.
         let suffix = format!(":{}", channel_label(&id));
         let sessions = history.database().chats_starting_with("bot:")?;

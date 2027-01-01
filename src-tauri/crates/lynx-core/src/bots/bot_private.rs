@@ -23,7 +23,7 @@ pub fn definitions() -> [Value; 2] {
     [
         json!({
             "name": LIST_BOTS,
-            "description": "Lista os outros bots desta máquina, a quem você pode mandar uma mensagem privada com bot_message.",
+            "description": "Lista os outros bots, deste computador e de outras máquinas, a quem você pode mandar uma mensagem privada com bot_message.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         }),
@@ -60,6 +60,16 @@ pub trait PrivateHost: Send + Sync {
     fn changed(&self);
     /// The conversation a click on the bot opens, where it is told about what reached it.
     fn main_of(&self, bot: &str) -> Result<SessionKey, String>;
+
+    /// The bots of other machines, `<bot>@<machine>`.
+    fn peers(&self) -> Vec<BotSummary> {
+        Vec::new()
+    }
+
+    /// Sends a message this machine cannot keep to the one that does. None keeps it here.
+    fn forward(&self, _from: &SessionKey, _peer: &str, _text: &str) -> Option<Result<(), String>> {
+        None
+    }
 }
 
 pub struct PrivateMessages {
@@ -78,9 +88,9 @@ impl PrivateMessages {
     }
 
     /// The bots `from` can write to.
-    pub fn bots(&self, from: &SessionKey) -> Result<String, String> {
+    pub fn bots(&self, host: &dyn PrivateHost, from: &SessionKey) -> Result<String, String> {
         let others: Vec<String> = self
-            .others(from.bot())?
+            .others(host, from.bot())?
             .into_iter()
             .map(|bot| {
                 let team = bot.team.map(|team| format!(", equipe {team}"));
@@ -93,12 +103,9 @@ impl PrivateMessages {
             })
             .collect();
         Ok(if others.is_empty() {
-            "Não há outro bot nesta máquina.".to_owned()
+            "Não há outro bot.".to_owned()
         } else {
-            format!(
-                "Bots desta máquina (os de outras máquinas ficam de fora):\n{}",
-                others.join("\n")
-            )
+            format!("Outros bots:\n{}", others.join("\n"))
         })
     }
 
@@ -109,7 +116,9 @@ impl PrivateMessages {
         to: &str,
         text: &str,
     ) -> Result<String, String> {
-        if matches!(from, SessionKey::Channel { id, .. } if channel::pair_members(id).is_some()) {
+        let private = |id: &str| id.strip_prefix(channel::DESK).unwrap_or(id).to_owned();
+        if matches!(from, SessionKey::Channel { id, .. } if channel::pair_members(&private(id)).is_some())
+        {
             return Err("Você já está numa conversa privada: só responda, que o texto volta sozinho para quem escreveu.".to_owned());
         }
         let text = text.trim();
@@ -119,13 +128,25 @@ impl PrivateMessages {
             ));
         }
         let wanted = to.trim().trim_start_matches('@');
-        let peer = self
-            .others(from.bot())?
-            .into_iter()
-            .find(|bot| bot.id == wanted || bot.name.to_lowercase() == wanted.to_lowercase())
-            .ok_or_else(|| {
-                format!("Não há outro bot \"{wanted}\" nesta máquina (veja bot_list_bots). Bots de outras máquinas ainda não recebem mensagens privadas.")
-            })?;
+        let peer = self.others(host, from.bot())?;
+        let peer = peer
+            .iter()
+            .find(|bot| bot.id == wanted)
+            .or_else(|| {
+                peer.iter()
+                    .find(|bot| bot.name.to_lowercase() == wanted.to_lowercase())
+            })
+            .ok_or_else(|| format!("Não há outro bot \"{wanted}\" (veja bot_list_bots)."))?;
+        let sent = || {
+            Ok(format!(
+                "Enviei para {}. Não espere: encerre o turno ou siga com outra coisa; a resposta chega nesta conversa.",
+                peer.name
+            ))
+        };
+        if let Some(forwarded) = host.forward(from, &peer.id, text) {
+            forwarded?;
+            return sent();
+        }
         let failed = |error: BotError| error.to_string();
         let (pair, count) = {
             let _guard = self.lock();
@@ -145,10 +166,7 @@ impl PrivateMessages {
         if count >= MAX_EXCHANGES {
             host.changed();
         }
-        Ok(format!(
-            "Enviei para {}. Não espere: encerre o turno ou siga com outra coisa; a resposta chega nesta conversa.",
-            peer.name
-        ))
+        sent()
     }
 
     /// What `to` answered in the pair's conversation goes back to where `from` sent from.
@@ -160,8 +178,11 @@ impl PrivateMessages {
         answer: Option<&ClaudeAnswer>,
     ) {
         let from = origin.bot();
-        let name =
-            bot_folder::detail(&self.bots_dir, to).map_or_else(|_| to.to_owned(), |bot| bot.name);
+        let name = self
+            .others(host, from)
+            .ok()
+            .and_then(|bots| bots.into_iter().find(|bot| bot.id == to))
+            .map_or_else(|| to.to_owned(), |bot| bot.name);
         let reply =
             answer.filter(|answer| answer.ok && !answer.stopped && !answer.text.trim().is_empty());
         let mut note = match reply {
@@ -218,15 +239,16 @@ impl PrivateMessages {
             .into_iter()
             .filter(|pair| {
                 channel::pair_members(pair)
-                    .is_some_and(|(a, b)| bots.contains(&a) || bots.contains(&b))
+                    .is_some_and(|(a, b)| bots.contains(&a.as_str()) || bots.contains(&b.as_str()))
             })
             .collect()
     }
 
-    fn others(&self, bot: &str) -> Result<Vec<BotSummary>, String> {
+    fn others(&self, host: &dyn PrivateHost, bot: &str) -> Result<Vec<BotSummary>, String> {
         Ok(bot_folder::list(&self.bots_dir)
             .map_err(|error| error.to_string())?
             .into_iter()
+            .chain(host.peers())
             // The bot that comes with Lynx is talked to by the person.
             .filter(|other| other.id != bot && !other.builtin)
             .collect())
@@ -393,16 +415,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_or_remote_bot_itself_and_the_private_chat_are_refused() {
+    fn an_unknown_bot_itself_and_the_private_chat_are_refused() {
         let (_root, messages) = setup();
         let seen = Seen::default();
         let ada = SessionKey::thread("ada", "t1");
         for to in ["ada", "bento@host", "ninguem"] {
             let refused = messages.send(&seen, &ada, to, "oi").expect_err(to);
-            assert!(refused.contains("outras máquinas"), "{refused}");
+            assert!(refused.contains("bot_list_bots"), "{refused}");
         }
-        let inside = SessionKey::of("bento", "ch-dm.ada.bento");
-        assert!(messages.send(&seen, &inside, "ada", "oi").is_err());
+        for label in ["ch-dm.ada.bento", "ch-desk.dm.ada.bento"] {
+            let inside = SessionKey::of("bento", label);
+            assert!(messages.send(&seen, &inside, "ada", "oi").is_err());
+        }
         assert!(seen.take().is_empty());
         messages.send(&seen, &ada, "@Bento", "oi").expect("by name");
     }

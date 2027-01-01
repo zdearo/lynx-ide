@@ -133,6 +133,10 @@ pub enum BotRequest {
     },
     /// The private conversations between bots that wait for the person.
     Private,
+    /// What goes between this host and the desktop to reach other machines.
+    Bridge {
+        request: BridgeRequest,
+    },
     /// A text file the person attached, kept where this host's agents can read it.
     Upload {
         text: String,
@@ -153,6 +157,9 @@ impl BotRequest {
                 | Self::Work { .. }
                 | Self::Events { .. }
                 | Self::Private
+                | Self::Bridge {
+                    request: BridgeRequest::Take
+                }
                 | Self::Retire
                 | Self::Manage {
                     request: ManageRequest::Skills
@@ -185,6 +192,65 @@ impl BotRequest {
                 }
         )
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "what",
+    rename_all_fields = "camelCase"
+)]
+pub enum BridgeRequest {
+    /// What waits for the desktop. It stays until `Done`.
+    Take,
+    /// Removes an item, and hands `note` to the conversation it came from.
+    Done { id: String, note: Option<String> },
+    /// Hands what another machine said to a conversation of this host. `id` is delivered once.
+    Deliver {
+        id: String,
+        session: String,
+        note: String,
+    },
+    /// Shows in a conversation of this host that a private message went or came.
+    Mark {
+        id: String,
+        session: String,
+        peer: String,
+        sent: bool,
+    },
+    /// The bots of other machines this host's bots may write to.
+    Peers { peers: Vec<HostPeer> },
+    /// The turn of a member of a channel the desktop keeps. Its events are those of
+    /// `bot:<bot>:ch-desk.<channel>`.
+    Turn {
+        bot: String,
+        channel: String,
+        whole: String,
+        fresh: String,
+        plan: bool,
+    },
+    /// The bot is no longer in that channel of the desktop.
+    Leave { bot: String, channel: String },
+}
+
+/// Something a bot of this host asked of the desktop, kept on disk until it is done. The desktop
+/// trusts none of it but `id`: the host is the one of the connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeItem {
+    pub id: String,
+    /// The conversation that asked.
+    pub session: String,
+    /// `message` and `report`; the desktop leaves a kind it does not know where it is.
+    pub kind: String,
+    pub payload: Value,
+}
+
+/// A bot of another machine, as the desktop names it: `<bot>@desktop` or `<bot>@<host>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPeer {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -304,6 +370,9 @@ pub struct HostSetup {
     pub orchestration: bool,
     /// The projects registered on this host.
     pub projects: Vec<HostProject>,
+    /// The bots of other machines.
+    #[serde(default)]
+    pub peers: Vec<HostPeer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +481,8 @@ pub enum HostUpdate {
         queue: Vec<QueuedMessage>,
         sent: Option<PromptText>,
     },
+    /// Something waits for the desktop: `BridgeRequest::Take`.
+    Bridge,
     /// A worker the conversation started.
     Worker {
         started: Box<WorkerStarted>,

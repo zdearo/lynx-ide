@@ -38,6 +38,7 @@ pub mod channel_turns;
 pub mod claude_cli;
 pub mod confidential_ledger;
 pub mod host_bots;
+pub mod host_bridge;
 pub mod host_channels;
 pub mod host_workers;
 pub use lynx_core::bots::bot_private;

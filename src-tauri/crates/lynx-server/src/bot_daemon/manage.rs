@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
+use lynx_core::bots::channel::DESK;
 use lynx_core::bots::{bot_command_tools, bot_image_file, bot_mcp, bot_secrets, bot_skills};
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, PromptImage, ToolActivity};
@@ -282,7 +283,9 @@ impl Daemon {
             return Err("Este projeto não foi liberado para o bot.".to_owned());
         }
         let answering = match session.parse::<SessionKey>() {
-            Ok(SessionKey::Channel { id, .. }) => self.speaking(&id, session),
+            Ok(SessionKey::Channel { id, .. }) if !id.starts_with(DESK) => {
+                self.speaking(&id, session)
+            }
             _ => self.log.answering(session),
         };
         if !answering {

@@ -213,3 +213,18 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 
 - Bots do host: ver e parar workers, canais, Work/Files/Connections, chaves, comandos em segundo plano.
 - Etapa 7: os testes de falha e de carga da seção 5.
+
+## 8. Paridade entre bots locais e remotos (acordo de 01/01/2027)
+
+Um bot num host faz tudo o que um local faz, e os dois conversam. Um backend só: o que um bot precisa vive no `lynx-core`, o app e o daemon rodam o mesmo código, e o app só encaminha pelo `@host` e desenha. Nada é reescrito no `lynx-server`: o que ele hoje duplica passa a vir do core.
+
+Este computador é a ponte entre máquinas. Com ele desligado, o que um bot remoto pedir daqui (projeto local, bot local) fica na fila; o resto continua no host. Acesso de um bot remoto a um projeto local é liberado projeto a projeto, porque equivale a deixar o host executar comandos nesta máquina.
+
+1. **Backend compartilhado**, uma fatia por área, cada uma com teste no host:
+   - comandos em segundo plano (`bot_start_command`) e chaves por bot;
+   - canais (entre bots do mesmo host);
+   - workers do host na tela (ver e parar) e a aba Work;
+   - Files, Connections (inclui o teste de servidor MCP), janela separada e pedidos no Inbox;
+   - mover bot de qualquer motor; bot interno do Lynx; emulador e terminais quando o host os tiver.
+2. **Ponte:** bot ↔ bot e canais entre máquinas; bot remoto em projeto local e bot local em projeto de host, e host ↔ host por aqui.
+3. **Critério:** nenhuma seção ou ferramenta escondida por o bot ser de host.

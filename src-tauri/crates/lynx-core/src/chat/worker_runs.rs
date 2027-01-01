@@ -153,7 +153,8 @@ impl WorkerRuns {
             | ChatEvent::Speaker { .. }
             | ChatEvent::Private { .. }
             | ChatEvent::Error { .. }
-            | ChatEvent::Background { .. } => {}
+            | ChatEvent::Background { .. }
+            | ChatEvent::Usage(_) => {}
         }
         false
     }

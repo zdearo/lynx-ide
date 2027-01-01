@@ -97,16 +97,16 @@ function BotCoreChat({
               <>
                 <BotDecisions bot={bot.id} thread={key} />
                 {approvals}
-                {/* In the conversation's column, over the composer. */}
-                <div className="mx-auto w-full max-w-4xl shrink-0 [&>div]:px-4">
-                  <BotBrowserTabPanel
-                    key={`${bot.id}:${thread}`}
-                    bot={bot.id}
-                    thread={thread}
-                  />
-                </div>
               </>
             )}
+            {/* In the conversation's column, over the composer. */}
+            <div className="mx-auto w-full max-w-4xl shrink-0 [&>div]:px-4">
+              <BotBrowserTabPanel
+                key={`${bot.id}:${thread}`}
+                bot={bot.id}
+                thread={thread}
+              />
+            </div>
           </>
         ),
       }}

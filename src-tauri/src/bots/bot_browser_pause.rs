@@ -44,10 +44,16 @@ impl Origin {
     /// The origin of a bot's thread. Both ids are checked the way the bots' folders check them, so an id
     /// can never name another folder.
     pub fn new(bot: &str, thread: &str) -> Result<Self, PauseError> {
-        if !valid_bot(bot) {
+        // A host's bot is `<bot>@<host>`; its conversations may be the `main` one.
+        let host = bot.split_once('@');
+        let valid = match host {
+            Some((name, host)) => valid_bot(name) && valid_bot(host),
+            None => valid_bot(bot),
+        };
+        if !valid {
             return Err(PauseError::InvalidOrigin);
         }
-        if !valid_thread(thread) {
+        if !valid_thread(thread) && !(host.is_some() && thread == "main") {
             return Err(PauseError::InvalidOrigin);
         }
         Ok(Self {

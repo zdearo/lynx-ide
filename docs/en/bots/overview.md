@@ -132,7 +132,7 @@ The bots on this computer can call on each other and talk privately, one pair at
 
 Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
 
-After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files. Bots on different machines write to each other too: this computer carries the message across and keeps the conversation. With Lynx closed, what a host bot sends to another machine waits on its host and is delivered when you open Lynx. If the receiving machine is out of reach, the sender is told there was no answer.
+After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files. Bots on different machines write to each other too: this computer carries the message across and keeps the conversation. With Lynx closed, what a host bot sends to another machine waits on its host and is delivered when you open Lynx. If the receiving machine is out of reach, the message waits on this computer and is sent when it is back.
 
 ## Memory
 

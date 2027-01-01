@@ -38,6 +38,7 @@ use super::host_projects::HostGrants;
 use super::host_projects_app;
 use super::host_workers;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
+use crate::chat::chat_history::ChatHistory;
 use crate::error::{AppError, IpcError};
 use crate::persistence::{ChatActivity, ChatPage};
 use crate::process::blocking_task::run_blocking;
@@ -690,6 +691,9 @@ pub fn history(
     history.page.items = host_channels::shown_items(host, history.page.items);
     if before.is_none() {
         let name = shown(host, session);
+        let local = app.state::<Arc<ChatHistory>>().workers(&name)?;
+        history.page.items = host_workers::with_local(&history.page.items, local)
+            .map_err(|error| AppError::TaskFailed(error.to_string()))?;
         emit_queue(app, &name, history.queue, None);
         for event in history.pending {
             emit(

@@ -335,7 +335,11 @@ function BotWorkDetail({
       )
         throw new Error(text.unavailable);
       // A host's worker folder becomes a checkout of this window to show what changed in it.
-      if (changes && isHostBot(bot)) {
+      if (
+        changes &&
+        isHostBot(bot) &&
+        current.sessionId?.includes("@") !== false
+      ) {
         const key = await unwrap(
           commands.botsHostWorktree(bot, current.executionWorktree),
         );

@@ -594,6 +594,13 @@ impl WorkerHost for AppWorkers {
     }
 
     fn runs_chat_worker(&self, caller: &str, worktree: &str, harness: HarnessId) -> bool {
+        let history = self.app.try_state::<Arc<ChatHistory>>();
+        // The conversation of a host's bot is on its host; its worker here is a chat all the same.
+        if bot_of_session(caller).is_some_and(|bot| host_bots::split(&bot).is_some()) {
+            return history.is_some()
+                && chat_agent(harness).is_some()
+                && !WorktreeTarget::is_ssh_key(worktree);
+        }
         // A bot's conversation left in the history by another run does not count without the chat core.
         let bot_outside = caller
             .parse::<SessionKey>()
@@ -601,10 +608,7 @@ impl WorkerHost for AppWorkers {
         !bot_outside
             && chat_agent(harness).is_some()
             && !WorktreeTarget::is_ssh_key(worktree)
-            && self
-                .app
-                .try_state::<Arc<ChatHistory>>()
-                .is_some_and(|history| history.contains(caller))
+            && history.is_some_and(|history| history.contains(caller))
     }
     fn last_used(&self, worktree: &str) -> Option<(HarnessId, Option<String>)> {
         let workspace = self.app.state::<WorkspaceService>();

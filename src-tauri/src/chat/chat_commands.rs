@@ -897,10 +897,17 @@ pub async fn chat_worker_stop(
     session: String,
     member: String,
     orchestration: State<'_, Arc<Orchestration>>,
+    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
     let orchestration = Arc::clone(&orchestration);
+    let history = Arc::clone(&history);
     run_blocking(move || {
-        if let Some((host, session)) = host_bots::route(&session) {
+        // A worker kept here under a host's bot runs here: its conversation names no host.
+        let here = history
+            .worker_of(&session, &member)?
+            .is_some_and(|(worker, _)| !worker.contains('@'));
+        let route = host_bridge::member_route(&session).or_else(|| host_bots::route(&session));
+        if let Some((host, session)) = route.filter(|_| !here) {
             return host_workers::stop(&app, &host, &session, member);
         }
         orchestration

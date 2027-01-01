@@ -1859,7 +1859,13 @@ pub async fn bots_work(
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         if let Some((bot, host)) = host_bots::split(&bot) {
-            return host_workers::work(&app, host, bot, origin.as_deref());
+            let mut work = host_workers::work(&app, host, bot, origin.as_deref())?;
+            // What it delegated to this computer is kept here, under `<bot>@<host>`.
+            let named = format!("{bot}@{host}");
+            let mut local = orchestration.bot_work(&named, origin.as_deref())?;
+            lynx_core::orchestration::bot_work::with_launch(&mut local, history.database())?;
+            work.extend(local);
+            return Ok(work);
         }
         bot_folder::BotFolder::existing(&root.0, &bot)?;
         if let Some(origin) = &origin

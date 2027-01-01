@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, Response, failure};
 use crate::bot_rpc::{HostAsk, HostProject, ManageRequest};
-use crate::bot_tools::{ATTACH_IMAGE, DESKTOP_TASK, REQUEST};
+use crate::bot_tools::{ATTACH_IMAGE, DESKTOP_TASK, DESKTOP_WORKER, REQUEST};
 
 const ASKS: &str = "asks.json";
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -281,6 +281,7 @@ impl Daemon {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
                 DESKTOP_TASK => self.desktop_task(session, arguments),
+                DESKTOP_WORKER => self.desktop_worker(session, arguments),
                 LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
                 bot_configuration::TOOL => self.configure(&key, arguments),
                 bot_github_review::TOOL => self.review_card(&key, arguments),
@@ -503,6 +504,24 @@ impl Daemon {
             "id": text("id"),
         });
         self.ask_desktop(session, kind, text("projectId")?, payload)
+    }
+
+    /// `bot_desktop_worker`: reads, asks or stops a worker that `bot_desktop_task` started.
+    fn desktop_worker(&self, session: &str, arguments: &Value) -> Result<String, String> {
+        let text = |field: &str| arguments.get(field).and_then(Value::as_str);
+        let (Some(project), Some(member), Some(action)) =
+            (text("projectId"), text("memberId"), text("action"))
+        else {
+            return Err("Informe projectId, memberId e action.".to_owned());
+        };
+        let payload = json!({ "memberId": member, "action": action, "text": text("text") });
+        self.ask_desktop(session, "worker", project, payload)
+            .unwrap_or_else(|| {
+                Err(
+                    "Esse não é um projeto do computador da pessoa. Use bot_list_workspaces."
+                        .to_owned(),
+                )
+            })
     }
 
     /// `bot_desktop_task`: a task for a worker on the desktop.

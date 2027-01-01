@@ -33,7 +33,7 @@ Lynx checks the registry and the authorization before building the Team. It does
 
 A bot that lives on an SSH host sees the projects of this computer in `bot_list_workspaces` (`computer: "desktop"`) and asks for each with `bot_request`. The request shows in the chat and in the Inbox with a warning: **approving amounts to letting the bot's machine run commands on this computer, as you**. A grant covers one bot of one host in one project, is kept only on this computer and is removed in **Bot → Configuration → Projects**.
 
-With it the bot delegates a task to a local worker (which runs in a terminal of the worktree and does not stop to ask for permissions) and receives its report, attaches a PNG of the project to the chat and leaves commands running in the project. Removing access closes its workers there and stops every command it left on this computer. With the computer off, the request waits on the host and is done later.
+With it the bot delegates a task to a local worker (which shows in the conversation and in **Work** like a local bot's and does not stop to ask for permissions), reads, answers and stops that worker and receives its report, attaches a PNG of the project to the chat and leaves commands running in the project. Removing access closes its workers there and stops every command it left on this computer. With the computer off, the request waits on the host and is done later. The bot sees the name of every project with a checkout on this computer, so it knows which to ask for; no path is sent.
 
 ## Follow along
 

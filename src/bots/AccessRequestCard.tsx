@@ -14,12 +14,15 @@ export function AccessRequestCard({
   request,
   reason,
   busy,
+  warning,
   onDecide,
 }: {
   request: AccessRequest;
   reason: string;
   /** A decision for this request is on its way: its buttons wait. */
   busy: boolean;
+  /** What approving risks, when it is more than the request says. */
+  warning?: string;
   onDecide: (approve: boolean) => void;
 }) {
   const text = copy.bots.access;
@@ -98,6 +101,11 @@ export function AccessRequestCard({
         </p>
       )}
       <p className="whitespace-pre-wrap">{reason}</p>
+      {warning && (
+        <p className="rounded-md border border-destructive px-2 py-1 text-meta">
+          {warning}
+        </p>
+      )}
       <p className="text-meta text-muted-foreground">
         {review && state === "approved"
           ? text.githubReview.requested

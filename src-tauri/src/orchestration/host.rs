@@ -26,6 +26,8 @@ use crate::bots::bot_execution_policy::{
 use crate::bots::bot_folder::{BotFolder, BotsRoot};
 use crate::bots::bots_commands::ensure_bot_worktree_team;
 use crate::bots::conversation_key::SessionKey;
+use crate::bots::host_projects::HostGrants;
+use crate::bots::{host_bots, host_bridge};
 use crate::browser::BrowserService;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
@@ -94,6 +96,42 @@ fn chat_agent(harness: HarnessId) -> Option<ChatAgent> {
     }
 }
 
+impl AppWorkers {
+    /// The main checkout of a project of this computer that a host's bot was let into.
+    fn host_bot_target(
+        &self,
+        caller: &str,
+        bot: &str,
+        target: Option<&ProjectTarget>,
+    ) -> Result<String, String> {
+        let project = &target.ok_or("Name the project.")?.project_id;
+        if !self.app.state::<Arc<HostGrants>>().granted(bot, project) {
+            return Err("The person did not let this bot into that project.".to_owned());
+        }
+        let repos = self.app.state::<Arc<dyn RegisteredRepos>>();
+        let trees = repos.project_worktrees(project)?;
+        let tree = target_worktree(&trees, None, Some("local"))?;
+        self.allow_start(caller, &tree.path)?;
+        let team = self.app.state::<Arc<TeamService>>();
+        let root = self.app.state::<Arc<BotsRoot>>();
+        ensure_bot_worktree_team(&root.0, &team, bot, &tree.path)
+            .map_err(|error| error.to_string())?;
+        Ok(tree.path.clone())
+    }
+}
+
+fn report_to_host(app: AppHandle, session: SessionKey) {
+    // Off the caller's thread, which may hold the team's turn.
+    std::thread::spawn(move || {
+        let source: Arc<dyn ReportSource> = app.state::<Arc<Orchestration>>().inner().clone();
+        if let Some(reports) = source.take(&session.to_string()) {
+            // Kept on disk before it counts as read.
+            host_bridge::answer(&app, &session, &reports.text);
+            source.sent(&reports);
+        }
+    });
+}
+
 /// A chat has no terminal to paste into: its reports join the queue of the conversation.
 fn hand_to_chat(app: AppHandle, session: String) {
     // Off the caller's thread, which may hold the team's turn.
@@ -125,6 +163,11 @@ impl WorkerHost for AppWorkers {
     fn notify(&self, session: &str) {
         // A bot first: it decides by itself whether the chat core's queue takes it.
         if let Ok(key) = session.parse::<SessionKey>() {
+            // A host's bot is on its machine: its reports cross the bridge, which keeps them.
+            if host_bots::split(key.bot()).is_some() {
+                report_to_host(self.app.clone(), key);
+                return;
+            }
             let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
             chat.wake_reports(&key);
             BotChat::kick(chat, key);
@@ -244,6 +287,9 @@ impl WorkerHost for AppWorkers {
                 Ok(None)
             };
         };
+        if host_bots::split(&bot).is_some() {
+            return self.host_bot_target(caller, &bot, target).map(Some);
+        }
         let root = self.app.state::<Arc<BotsRoot>>();
         let folder = BotFolder::existing(&root.0, &bot).map_err(|error| error.to_string())?;
         let settings = folder.settings().map_err(|error| error.to_string())?;
@@ -295,6 +341,15 @@ impl WorkerHost for AppWorkers {
         } else {
             workspace.repo_id_of_worktree(worktree)
         };
+        if host_bots::split(&bot).is_some() {
+            let grants = self.app.state::<Arc<HostGrants>>();
+            let local = !matches!(target, WorktreeTarget::Remote(..));
+            return if local && repo.is_some_and(|repo| grants.granted(&bot, &repo)) {
+                Ok(())
+            } else {
+                Err("The person did not let this bot into that project.".to_owned())
+            };
+        }
         let chat = self.app.state::<Arc<BotChat>>();
         // The project grant is shared by reading and delegation. Exact registered checkout
         // lookup above and the independent host/worktree execution policy still apply.
@@ -318,6 +373,10 @@ impl WorkerHost for AppWorkers {
         let Some(bot) = bot_of_session(caller) else {
             return Ok(false);
         };
+        // The grant of a host's bot is checked by `allow_start`; it has no execution mode here.
+        if host_bots::split(&bot).is_some() {
+            return Ok(false);
+        }
         // An autonomous bot has no grant to check.
         let autonomous = caller
             .parse::<SessionKey>()

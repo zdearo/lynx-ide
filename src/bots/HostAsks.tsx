@@ -27,6 +27,8 @@ export function HostAsks({
     const transcript = state.transcripts[chat];
     return `${transcript?.busy} ${transcript?.items.length}`;
   });
+  // A request about this computer arrives over the bridge, maybe after the turn ended.
+  const revision = useBotPreviewStore((state) => state.revision);
   // The host names the conversation without its own id.
   const thread = session ?? chat.slice(chat.lastIndexOf(":") + 1);
 
@@ -42,7 +44,7 @@ export function HostAsks({
     return () => {
       current = false;
     };
-  }, [bot, thread, moved]);
+  }, [bot, thread, moved, revision]);
 
   async function decide(ask: HostAsk, approve: boolean) {
     setDeciding(ask.id);
@@ -74,6 +76,7 @@ export function HostAsks({
             configuration: null,
           }}
           reason={ask.reason}
+          warning={ask.desktop ? copy.bots.access.desktopWarning : undefined}
           busy={deciding === ask.id}
           onDecide={(approve) => void decide(ask, approve)}
         />

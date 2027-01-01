@@ -525,6 +525,7 @@ pub async fn chat_send(
                         .projects_on(&host)
                         .map_err(AppError::TaskFailed)?,
                     peers: host_bridge::peers(&app, &host),
+                    desktop_projects: crate::bots::host_projects_app::projects(&app),
                 },
             };
             host_channels::before_send(&app, &host, &session)?;

@@ -53,6 +53,8 @@ use super::core_conversation;
 use super::host_bots;
 use super::host_bridge;
 use super::host_channels;
+use super::host_projects::HostGrants;
+use super::host_projects_app;
 use super::host_workers;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
@@ -1623,9 +1625,21 @@ pub async fn bots_deny_access(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, IpcError> {
-    host_bots::managed(&app, &id, || ManageRequest::Asks)
+    let local = app.state::<Arc<HostGrants>>().asks_of(&id);
+    let host = host_bots::managed::<Vec<HostAsk>>(&app, &id, || ManageRequest::Asks)
         .await
-        .unwrap_or_else(|| Ok(Vec::new()))
+        .unwrap_or_else(|| Ok(Vec::new()));
+    // What was asked of this computer is answered with the host out of reach too.
+    let mut asks = match host {
+        Err(_) if !local.is_empty() => Vec::new(),
+        host => host?,
+    };
+    // Only this computer says a request is about it.
+    for ask in &mut asks {
+        ask.desktop = false;
+    }
+    asks.extend(local);
+    Ok(asks)
 }
 
 #[tauri::command]
@@ -1636,11 +1650,65 @@ pub async fn bots_host_decide(
     ask: String,
     approve: bool,
 ) -> Result<(), IpcError> {
+    let grants = app.state::<Arc<HostGrants>>();
+    if let Some(found) = grants
+        .decide(&id, &ask, approve)
+        .map_err(AppError::TaskFailed)?
+    {
+        if approve && let Ok(key) = found.session.parse::<SessionKey>() {
+            let note = format!(
+                "A pessoa aprovou seu acesso a {} no computador dela. Retome a tarefa de onde parou.",
+                found.project_name
+            );
+            let (_, host) = host_bots::split(&id)
+                .ok_or_else(|| AppError::TaskFailed("Not a bot of a host.".to_owned()))?;
+            let bot = format!("{}@{host}", key.bot());
+            host_bridge::answer(&app, &SessionKey::of(&bot, &key.label()), &note);
+        }
+        host_projects_app::changed(&app);
+        return Ok(());
+    }
     let decide = || ManageRequest::Decide { ask, approve };
     // The host answers with nothing.
     host_bots::managed::<()>(&app, &id, decide)
         .await
         .unwrap_or(Ok(()))
+}
+
+/// The projects of this computer a host's bot was let into.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_desktop_grants(app: AppHandle, id: String) -> Result<Vec<Grant>, IpcError> {
+    run_blocking(move || Ok::<_, AppError>(desktop_grants(&app, &id))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_revoke_desktop_access(
+    app: AppHandle,
+    id: String,
+    repo_id: String,
+) -> Result<Vec<Grant>, IpcError> {
+    run_blocking(move || {
+        host_projects_app::revoke(&app, &id, &repo_id).map_err(AppError::TaskFailed)?;
+        Ok::<_, AppError>(desktop_grants(&app, &id))
+    })
+    .await
+}
+
+fn desktop_grants(app: &AppHandle, id: &str) -> Vec<Grant> {
+    let repos = app.state::<Arc<dyn RegisteredRepos>>().repos();
+    app.state::<Arc<HostGrants>>()
+        .projects_of(id)
+        .into_iter()
+        .map(|project| Grant {
+            name: repos
+                .iter()
+                .find(|repo| repo.id == project)
+                .map_or_else(|| project.clone(), |repo| repo.name.clone()),
+            id: project,
+        })
+        .collect()
 }
 
 /// Takes back project access, including worker coordination. Returns the remaining projects.

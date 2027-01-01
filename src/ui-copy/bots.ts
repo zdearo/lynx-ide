@@ -557,6 +557,9 @@ export const botsCopy = {
         `Remove access to ${name} and its bot team workers`,
       revokeFailed: "Could not remove the access",
       none: "No projects yet.",
+      desktopProjects: "On this computer",
+      desktopWarning:
+        "This project is on this computer. Approving lets the bot's machine run commands here, as you.",
     },
     approval: {
       title: "Actions",

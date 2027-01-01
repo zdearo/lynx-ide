@@ -39,6 +39,8 @@ pub mod confidential_ledger;
 pub mod host_bots;
 pub mod host_bridge;
 pub mod host_channels;
+pub mod host_projects;
+pub mod host_projects_app;
 pub mod host_workers;
 pub use lynx_core::bots::bot_private;
 pub use lynx_core::bots::{

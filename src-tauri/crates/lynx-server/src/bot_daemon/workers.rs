@@ -36,7 +36,7 @@ const SETUP: &str = "host-setup.json";
 const LIST: &str = "bot_list_workspaces";
 const BROWSER: &str = "browser_";
 
-const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. Este bot mora num host SSH: os projetos são os registrados nessa máquina, os workers são Claude Code, Codex ou OpenCode (para delegar, chame lynx_member_add com target.projectId, de bot_list_workspaces) e não há navegador, emulador, terminais nem pedidos de acesso. Não altere código diretamente: delegue aos workers. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
+const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. Este bot mora num host SSH: os projetos são os registrados nessa máquina (os do computador da pessoa têm computer \"desktop\" e usam bot_request e bot_desktop_task), os workers são Claude Code, Codex ou OpenCode (para delegar, chame lynx_member_add com target.projectId, de bot_list_workspaces) e não há navegador, emulador, terminais nem pedidos de acesso. Não altere código diretamente: delegue aos workers. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
 
 pub(super) fn saved_setup(dir: &Path) -> HostSetup {
     std::fs::read(dir.join(SETUP))
@@ -373,8 +373,21 @@ impl Daemon {
             orchestration: enabled,
             projects: self.projects(),
             peers: self.peers(),
+            desktop_projects: Vec::new(),
         };
         keep_setup(self, setup)
+    }
+
+    /// The projects of this host and those of the desktop, marked as such.
+    fn all_projects(&self) -> Value {
+        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        let here = setup.projects.iter().map(|project| json!(project));
+        let desktop = setup
+            .desktop_projects
+            .iter()
+            .filter(|other| !setup.projects.iter().any(|one| one.id == other.id))
+            .map(|other| json!({ "id": other.id, "name": other.name, "computer": "desktop" }));
+        here.chain(desktop).collect()
     }
 
     fn projects(&self) -> Vec<HostProject> {
@@ -654,13 +667,10 @@ impl Router {
         let dir = folder.dir();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         match tool {
-            LIST => {
-                match text("projectId") {
-                    Some(id) => Ok(worktrees(&daemon.project(id)?)?.join("\n")),
-                    None => Ok(serde_json::to_string(&daemon.projects())
-                        .map_err(|error| error.to_string())?),
-                }
-            }
+            LIST => match text("projectId") {
+                Some(id) => Ok(worktrees(&daemon.project(id)?)?.join("\n")),
+                None => Ok(daemon.all_projects().to_string()),
+            },
             bot_memory::TOOL => match (text("add"), text("remove")) {
                 (None, None) => Err("Informe add ou remove.".to_owned()),
                 (add, remove) => {

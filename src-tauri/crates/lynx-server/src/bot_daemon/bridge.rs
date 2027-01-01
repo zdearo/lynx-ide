@@ -5,8 +5,8 @@ use std::sync::{Arc, PoisonError};
 
 use lynx_core::bots::channel::DESK;
 use lynx_core::bots::channel_chat::Briefing;
-use lynx_core::chat::ChatMode;
 use lynx_core::chat::conversation_key::SessionKey;
+use lynx_core::chat::{ChatMode, PromptImage};
 use lynx_core::private_file;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,6 +79,65 @@ impl Daemon {
         setup.peers.clone()
     }
 
+    /// A project of the desktop, by id or name, unless this host has one by that id.
+    pub(super) fn desktop_project(&self, wanted: &str) -> Option<HostPeer> {
+        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        if setup.projects.iter().any(|project| project.id == wanted) {
+            return None;
+        }
+        let projects = &setup.desktop_projects;
+        projects
+            .iter()
+            .find(|project| project.id == wanted)
+            .or_else(|| {
+                let by_name = |one: &&HostPeer| one.name.eq_ignore_ascii_case(wanted);
+                // A name of this host wins over the same name there.
+                let here = setup
+                    .projects
+                    .iter()
+                    .any(|project| project.name.eq_ignore_ascii_case(wanted));
+                projects.iter().find(by_name).filter(|_| !here)
+            })
+            .cloned()
+    }
+
+    /// Queues something for a desktop project; none when `wanted` is not one.
+    pub(super) fn ask_desktop(
+        &self,
+        session: &str,
+        kind: &str,
+        wanted: &str,
+        mut payload: Value,
+    ) -> Option<Result<String, String>> {
+        let project = self.desktop_project(wanted)?;
+        payload["projectId"] = json!(project.id);
+        Some(self.bridge_queue(session, kind, payload).map(|()| {
+            format!(
+                "Enviei ao computador da pessoa o pedido sobre {}. A resposta chega nesta conversa; se ele estiver desligado, o pedido espera na fila.",
+                project.name
+            )
+        }))
+    }
+
+    /// An image of a desktop's channel is shown in the bot's own conversation, as its notes are.
+    fn show_desktop_image(&self, session: &str, name: &str, data: &str) -> Result<(), String> {
+        let Ok(key) = session.parse::<SessionKey>() else {
+            return Ok(());
+        };
+        if self.folder(key.bot()).is_err() {
+            return Ok(());
+        }
+        let session = match &key {
+            SessionKey::Channel { bot, id } if id.starts_with(DESK) => {
+                SessionKey::thread(bot, MAIN_THREAD).to_string()
+            }
+            _ => session.to_owned(),
+        };
+        let image = PromptImage::accepted("image/png", data).ok_or("That is not a PNG.")?;
+        self.show_image(&session, name, image);
+        Ok(())
+    }
+
     /// Hands `note` to a conversation, unless its bot is gone. A member of a desktop's channel hears
     /// it in its own conversation: the channel is not here.
     fn bridge_note(&self, session: &str, note: &str) -> Result<(), String> {
@@ -144,13 +203,25 @@ impl Daemon {
                         .map_err(failure)?;
                 }
             }
-            BridgeRequest::Peers { peers } => {
+            BridgeRequest::Image {
+                id,
+                session,
+                name,
+                data,
+            } => {
+                if !self.delivered(&id).map_err(failure)? {
+                    self.show_desktop_image(&session, &name, &data)
+                        .map_err(failure)?;
+                }
+            }
+            BridgeRequest::Peers { peers, projects } => {
                 let mut setup = self
                     .setup
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
                 setup.peers = peers;
+                setup.desktop_projects = projects;
                 workers::keep_setup(self, setup).map_err(failure)?;
             }
             BridgeRequest::Turn {

@@ -259,6 +259,9 @@ pub fn run() {
             app.manage(Arc::new(bots::host_bots::HostBots::new(
                 bots_dir.with_file_name("remote-bots.json"),
             )));
+            app.manage(Arc::new(bots::host_projects::HostGrants::new(
+                bots_dir.with_file_name("host-grants.json"),
+            )));
             app.manage(Arc::new(bots::host_bridge::HostBridge::new(
                 bots_dir.with_file_name("host-bridge.json"),
             )));
@@ -436,8 +439,11 @@ pub fn run() {
             // the service keeps a copy and the startup reconcile below reads the same bots folder.
             let team_database = Arc::new(AppDatabase::open(&database_file)?);
             let team_bots = bots_dir.clone();
-            let bot_exists =
-                move |bot_id: &str| bots::bot_folder::folder_of(&team_bots, bot_id).is_ok();
+            let host_grants = Arc::clone(&app.state::<Arc<bots::host_projects::HostGrants>>());
+            let bot_exists = move |bot_id: &str| {
+                bots::bot_folder::folder_of(&team_bots, bot_id).is_ok()
+                    || bots::host_projects_app::is_member(&host_grants, bot_id)
+            };
             let team = Arc::new(team::team_service::TeamService::new(
                 team_database.shared(),
                 Box::new(bot_exists.clone()),
@@ -459,7 +465,9 @@ pub fn run() {
             // really gone counts: an unreadable bot.json must not clear a bot's team. Best effort: a failure is
             // logged and the app still starts.
             // The check answers "does the bot still exist": the team keeps every bot whose folder is there.
-            let bot_folder_exists = |bot_id: &str| bots_dir.join(bot_id).is_dir();
+            // A host's bot has no folder here.
+            let bot_folder_exists =
+                |bot_id: &str| bot_id.contains('@') || bots_dir.join(bot_id).is_dir();
             match team.remove_missing_bots(bot_folder_exists) {
                 Ok(0) => {}
                 Ok(removed) => {
@@ -556,8 +564,13 @@ pub fn run() {
             }));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
+            let host_wake = app.handle().clone();
             bot_processes.on_ended(Arc::new(
                 move |session: &bots::conversation_key::SessionKey, note: &str| {
+                    if bots::host_bots::split(session.bot()).is_some() {
+                        bots::host_bridge::answer(&host_wake, session, note);
+                        return;
+                    }
                     waking.wake(session, note);
                     bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
                 },

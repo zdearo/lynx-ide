@@ -4001,6 +4001,9 @@ export function installMockTauri(scenario: string): void {
           return { members: [], runningWorkers: 0, runs: 0 };
         case "bots_workers":
           return structuredClone(mockBotWorkers.get(String(args.id)) ?? []);
+        case "bots_desktop_grants":
+        case "bots_revoke_desktop_access":
+          return [];
         case "bots_grants":
           return structuredClone(mockGrants.get(String(args.id)) ?? []);
         case "bots_approve_access": {

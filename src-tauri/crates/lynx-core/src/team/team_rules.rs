@@ -66,7 +66,12 @@ pub fn clean_text(text: &str) -> Result<String, TeamError> {
 
 /// A bot id is a folder name under the bots folder, so it must be one.
 pub fn check_bot_id(bot_id: &str) -> Result<(), TeamError> {
-    if valid_id(bot_id) {
+    // `<bot>@<host>` is a bot of a host.
+    let (bot, host) = match bot_id.split_once('@') {
+        Some((bot, host)) => (bot, Some(host)),
+        None => (bot_id, None),
+    };
+    if valid_id(bot) && host.is_none_or(valid_id) {
         Ok(())
     } else {
         Err(TeamError::InvalidBot)
@@ -332,6 +337,14 @@ mod tests {
     use crate::agents::harness::HarnessId;
 
     use super::*;
+
+    #[test]
+    fn a_bot_of_a_host_can_join_a_team() {
+        assert!(check_bot_id("ada@0f3a-1").is_ok());
+        for id in ["ada@", "@h", "ada@h@i", "../x@h"] {
+            assert!(check_bot_id(id).is_err(), "{id}");
+        }
+    }
 
     fn agent(id: &str, parent: Option<&str>, orchestrator: bool) -> TeamMember {
         TeamMember {

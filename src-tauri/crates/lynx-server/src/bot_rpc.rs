@@ -224,8 +224,20 @@ pub enum BridgeRequest {
         peer: String,
         sent: bool,
     },
-    /// The bots of other machines this host's bots may write to.
-    Peers { peers: Vec<HostPeer> },
+    /// The bots of other machines this host's bots may write to, and the desktop's projects.
+    Peers {
+        peers: Vec<HostPeer>,
+        #[serde(default)]
+        projects: Vec<HostPeer>,
+    },
+    /// A PNG of a desktop project, shown in a conversation of this host. `id` is delivered once.
+    Image {
+        id: String,
+        session: String,
+        name: String,
+        /// Base64.
+        data: String,
+    },
     /// The turn of a member of a channel the desktop keeps. Its events are those of
     /// `bot:<bot>:ch-desk.<channel>`.
     Turn {
@@ -389,6 +401,9 @@ pub struct HostAsk {
     pub project_id: String,
     pub project_name: String,
     pub reason: String,
+    /// Of a project of the desktop, which decides it: the host never sets it.
+    #[serde(default)]
+    pub desktop: bool,
 }
 
 /// What the desktop knows about this host and the bots on it need to delegate work.
@@ -402,6 +417,9 @@ pub struct HostSetup {
     /// The bots of other machines.
     #[serde(default)]
     pub peers: Vec<HostPeer>,
+    /// The projects of the desktop, which a bot may ask to work in there.
+    #[serde(default)]
+    pub desktop_projects: Vec<HostPeer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

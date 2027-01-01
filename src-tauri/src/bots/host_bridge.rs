@@ -26,6 +26,8 @@ use super::channel_chat::ChannelChat;
 use super::channel_turns;
 use super::conversation_key::SessionKey;
 use super::host_bots;
+use super::host_projects::{self, HostGrants};
+use super::host_projects_app::{self, AppDesktop};
 
 const REREAD: Duration = Duration::from_secs(60);
 const MAIN_THREAD: &str = "main";
@@ -215,6 +217,26 @@ pub fn deliver(app: &AppHandle, bot: &str, label: &str, note: &str) {
     post(app, host, |id| BridgeRequest::Deliver { id, session, note });
 }
 
+/// Shows a PNG of a project of this computer in a conversation of a host's bot.
+pub fn image(app: &AppHandle, caller: &SessionKey, name: &str, data: String) {
+    let Some((bot, host)) = host_bots::split(caller.bot()) else {
+        return;
+    };
+    let session = format!("bot:{bot}:{}", caller.label());
+    let name = name.to_owned();
+    post(app, host, |id| BridgeRequest::Image {
+        id,
+        session,
+        name,
+        data,
+    });
+}
+
+/// Hands `note` to `session`, named as its host names it (`asker` made it).
+pub fn answer(app: &AppHandle, session: &SessionKey, note: &str) {
+    deliver(app, session.bot(), &session.label(), note);
+}
+
 /// The channel of this computer a session of a host's bot speaks in, when it is still a member.
 pub fn desk_channel<'a>(app: &AppHandle, bot: &str, channel: &'a str) -> Option<&'a str> {
     let id = channel.strip_prefix(DESK)?;
@@ -314,8 +336,20 @@ fn perform(app: &AppHandle, host: &str, item: &BridgeItem) -> Option<Option<Stri
         log::warn!("a host asked in the name of a bot it does not have");
         return Some(None);
     };
+    if origin.is_trigger_thread() {
+        return Some(None);
+    }
     let field = |name: &str| item.payload.get(name).and_then(Value::as_str);
     match item.kind.as_str() {
+        "access" | "task" | "image" | "command" | "commands" | "stop" => {
+            Some(host_projects::perform(
+                &AppDesktop(app.clone()),
+                &app.state::<Arc<HostGrants>>(),
+                &origin,
+                &item.kind,
+                &item.payload,
+            ))
+        }
         "message" => {
             let (Some(to), Some(text)) = (field("to"), field("text")) else {
                 return Some(None);
@@ -366,6 +400,7 @@ pub fn sync(app: &AppHandle, hosts: &[String]) {
     for host in hosts {
         let request = BridgeRequest::Peers {
             peers: peers(app, host),
+            projects: host_projects_app::projects(app),
         };
         match call::<Value>(app, host, request) {
             Ok(_) => drain(app, host),

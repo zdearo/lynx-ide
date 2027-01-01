@@ -1809,6 +1809,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         plan: false,
         capture: false,
         setup: HostSetup {
+            desktop_projects: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),
@@ -1878,6 +1879,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         plan: false,
         capture: false,
         setup: HostSetup {
+            desktop_projects: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),
@@ -2152,6 +2154,7 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
         plan: false,
         capture: false,
         setup: HostSetup {
+            desktop_projects: Vec::new(),
             peers: vec![HostPeer {
                 id: "ada@desktop".into(),
                 name: "Ada".into(),
@@ -2209,6 +2212,63 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
     let before = history(&mut server, "bot:bia:main").page.items;
     ask(&mut server, deliver);
     assert_eq!(history(&mut server, "bot:bia:main").page.items, before);
+
+    // A project of the desktop is asked for and worked in there.
+    ask(
+        &mut server,
+        BridgeRequest::Peers {
+            peers: Vec::new(),
+            projects: vec![HostPeer {
+                id: "r1".into(),
+                name: "site".into(),
+            }],
+        },
+    );
+    for (tool, arguments) in [
+        (
+            "bot_request",
+            serde_json::json!({ "kind": "project", "items": ["Site"], "reason": "r" }),
+        ),
+        (
+            "bot_desktop_task",
+            serde_json::json!({ "projectId": "r1", "task": "x" }),
+        ),
+        (
+            "bot_start_command",
+            serde_json::json!({ "projectId": "r1", "command": "ls" }),
+        ),
+    ] {
+        let said: Value = server.rpc(bot(BotRequest::Tool {
+            session: "bot:bia:main".into(),
+            tool: tool.into(),
+            arguments,
+        }));
+        assert_eq!(said["isError"], false, "{said}");
+    }
+    let items = taken(&mut server);
+    let kinds: Vec<&str> = items.iter().map(|item| item.kind.as_str()).collect();
+    assert_eq!(kinds, ["access", "task", "command"]);
+    assert!(items.iter().all(|item| item.payload["projectId"] == "r1"));
+    for item in items {
+        ask(
+            &mut server,
+            BridgeRequest::Done {
+                id: item.id,
+                note: None,
+            },
+        );
+    }
+    let image = BridgeRequest::Image {
+        id: "i1".into(),
+        session: "bot:bia:main".into(),
+        name: "shot.png".into(),
+        data: "iVBORw0KGgo=".into(),
+    };
+    ask(&mut server, image.clone());
+    let shown = history(&mut server, "bot:bia:main").page.items;
+    assert!(format!("{shown:?}").contains("shot.png"), "{shown:?}");
+    ask(&mut server, image);
+    assert_eq!(history(&mut server, "bot:bia:main").page.items, shown);
 
     // A member of a channel the desktop keeps speaks in a session of its own.
     let mut cursor = history(&mut server, "bot:bia:main").cursor;
@@ -2309,6 +2369,7 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
             plan: false,
             capture: false,
             setup: HostSetup {
+                desktop_projects: Vec::new(),
                 orchestration: true,
                 projects: vec![HostProject {
                     id: "p1".into(),
@@ -3267,6 +3328,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         plan: false,
         capture: false,
         setup: HostSetup {
+            desktop_projects: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),

@@ -158,6 +158,26 @@ impl BotProcesses {
         } else {
             permits(&patterns, command)?;
         }
+        self.launch(owner, &folder, command)
+    }
+
+    /// Starts a command in `cwd` for a bot that has no folder here: a host's bot, in a project the
+    /// person granted it, which lets it run any command.
+    pub fn start_in(
+        &self,
+        owner: &SessionKey,
+        cwd: &Path,
+        command: &str,
+    ) -> Result<String, String> {
+        let command = command.trim();
+        if command.is_empty() || command.chars().any(char::is_control) {
+            return Err("The command is empty or has control characters".to_owned());
+        }
+        self.launch(owner, cwd, command)
+    }
+
+    fn launch(&self, owner: &SessionKey, cwd: &Path, command: &str) -> Result<String, String> {
+        let bot = owner.bot();
         let mut started = self.lock();
         let list = started.entry(bot.to_owned()).or_default();
         let running = list
@@ -170,7 +190,7 @@ impl BotProcesses {
             ));
         }
         // The terminal ends with the command, so "running" means the command is.
-        let session = self.host.start(&folder, &format!("{command}; exit"))?;
+        let session = self.host.start(cwd, &format!("{command}; exit"))?;
         let stopped = Arc::new(AtomicBool::new(false));
         self.watch(owner, &session, command, Arc::clone(&stopped));
         list.push(Started {

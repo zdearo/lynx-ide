@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, Response, failure};
 use crate::bot_rpc::{HostAsk, HostProject, ManageRequest};
-use crate::bot_tools::{ATTACH_IMAGE, REQUEST};
+use crate::bot_tools::{ATTACH_IMAGE, DESKTOP_TASK, REQUEST};
 
 const ASKS: &str = "asks.json";
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -239,10 +239,11 @@ impl Daemon {
             Ok(key) if !key.is_trigger_thread() => match tool {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
+                DESKTOP_TASK => self.desktop_task(session, arguments),
                 LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
-                tool if bot_command_tools::handles(tool) => {
-                    self.command_tool(&key, tool, arguments)
-                }
+                tool if bot_command_tools::handles(tool) => self
+                    .desktop_command(session, tool, arguments)
+                    .unwrap_or_else(|| self.command_tool(&key, tool, arguments)),
                 _ => Err("This tool is not available to a bot on a host.".to_owned()),
             },
             _ => Err("This session has no tools.".to_owned()),
@@ -279,6 +280,10 @@ impl Daemon {
             .filter(|reason| !reason.is_empty())
             .ok_or("Explique o motivo em reason.")?;
         let projects = self.registered();
+        let asked = json!({ "reason": reason });
+        if let Some(sent) = self.ask_desktop(session, "access", wanted, asked) {
+            return sent;
+        }
         let project = projects
             .iter()
             .find(|one| one.id == wanted)
@@ -296,6 +301,7 @@ impl Daemon {
             session: session.to_owned(),
             project_id: project.id.clone(),
             project_name: project.name.clone(),
+            desktop: false,
             reason: reason.chars().take(1000).collect(),
         };
         self.edit_asks(|asks| {
@@ -317,6 +323,10 @@ impl Daemon {
         let (Some(id), Some(path)) = (text("projectId"), text("path")) else {
             return Err("Informe projectId e path; worktree é opcional.".to_owned());
         };
+        let asked = json!({ "path": path, "worktree": text("worktree") });
+        if let Some(sent) = self.ask_desktop(session, "image", id, asked) {
+            return sent;
+        }
         let project = self
             .registered()
             .into_iter()
@@ -343,6 +353,11 @@ impl Daemon {
         let data = STANDARD.encode(bytes);
         let image =
             PromptImage::accepted("image/png", &data).ok_or("Esse arquivo não é um PNG.")?;
+        self.show_image(session, name, image);
+        Ok("Anexei a imagem PNG a este chat.".to_owned())
+    }
+
+    pub(super) fn show_image(&self, session: &str, name: &str, image: PromptImage) {
         let event = ChatEvent::Tool(ToolActivity {
             id: uuid::Uuid::new_v4().to_string(),
             title: Some(name.to_owned()),
@@ -355,6 +370,46 @@ impl Daemon {
             let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
             self.chat.relay(session, event);
         }
-        Ok("Anexei a imagem PNG a este chat.".to_owned())
+    }
+
+    /// A `bot_*_command` call that names a desktop project runs there.
+    fn desktop_command(
+        &self,
+        session: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<Result<String, String>> {
+        let text = |field: &str| arguments.get(field).and_then(Value::as_str);
+        let kind = match tool {
+            bot_command_tools::START_COMMAND => "command",
+            bot_command_tools::STOP_COMMAND => "stop",
+            _ => "commands",
+        };
+        let payload = json!({
+            "command": text("command"),
+            "worktree": text("worktree"),
+            "id": text("id"),
+        });
+        self.ask_desktop(session, kind, text("projectId")?, payload)
+    }
+
+    /// `bot_desktop_task`: a task for a worker on the desktop.
+    fn desktop_task(&self, session: &str, arguments: &Value) -> Result<String, String> {
+        let text = |field: &str| arguments.get(field).and_then(Value::as_str);
+        let (Some(project), Some(task)) = (text("projectId"), text("task")) else {
+            return Err("Informe projectId e task.".to_owned());
+        };
+        let payload = json!({
+            "task": task,
+            "agent": text("agent"),
+            "worktree": text("worktree"),
+        });
+        self.ask_desktop(session, "task", project, payload)
+            .unwrap_or_else(|| {
+                Err(
+                    "Esse não é um projeto do computador da pessoa. Use bot_list_workspaces."
+                        .to_owned(),
+                )
+            })
     }
 }

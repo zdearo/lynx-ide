@@ -149,6 +149,9 @@ export const commands = {
 	/**  What a host's bot asked the person for and they have not decided. */
 	botsHostAsks: (id: string) => typedError<HostAsk[], IpcError>(__TAURI_INVOKE("bots_host_asks", { id })),
 	botsHostDecide: (id: string, ask: string, approve: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("bots_host_decide", { id, ask, approve })),
+	/**  The projects of this computer a host's bot was let into. */
+	botsDesktopGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_desktop_grants", { id })),
+	botsRevokeDesktopAccess: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_desktop_access", { id, repoId })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
@@ -2199,6 +2202,8 @@ export type HostAsk = {
 	projectId: string,
 	projectName: string,
 	reason: string,
+	/**  Of a project of the desktop, which decides it: the host never sets it. */
+	desktop?: boolean,
 };
 
 /**  The engine of the machine a worktree is on, when that is not this computer. */

@@ -54,7 +54,8 @@ fn start(
     ))
 }
 
-fn status(processes: &BotProcesses, bot: &str) -> String {
+/// What the bot hears about the commands it left running.
+pub fn status(processes: &BotProcesses, bot: &str) -> String {
     let commands = processes.status(bot);
     if commands.is_empty() {
         return "Você não iniciou nenhum comando.".to_owned();

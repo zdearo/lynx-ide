@@ -33,6 +33,8 @@ use super::channel_turns;
 use super::conversation_key::SessionKey;
 use super::host_bridge;
 use super::host_channels;
+use super::host_projects::HostGrants;
+use super::host_projects_app;
 use super::host_workers;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
 use crate::error::{AppError, IpcError};
@@ -280,17 +282,28 @@ pub fn delete(app: &AppHandle, host: &str, bot: &str) -> Result<(), AppError> {
     }
     let mut known = lock(&store.known);
     known.retain(|known| known.host != host || known.bot.id != bot);
-    store.save(&known)
+    store.save(&known)?;
+    drop(known);
+    host_projects_app::forget(app, &format!("{bot}@{host}"));
+    Ok(())
 }
 
 /// The sidebar line of each host's bot, as of the last time its host was asked.
 pub fn previews(app: &AppHandle) -> Vec<BotMessagePreview> {
     let known = lock(&app.state::<Arc<HostBots>>().known).clone();
+    // What they asked of this computer.
+    let asked = app.state::<Arc<HostGrants>>().waiting();
     known
         .into_iter()
         .filter_map(|known| {
-            let latest = known.latest?;
             let id = format!("{}@{}", known.bot.id, known.host);
+            let here: Vec<&String> = asked
+                .iter()
+                .filter(|(bot, _)| *bot == id)
+                .map(|(_, session)| session)
+                .collect();
+            // A bot that asked has spoken, so there is always a line to hang the request on.
+            let latest = known.latest?;
             let chat = ChatActivity {
                 id: shown(&known.host, &latest.session),
                 title: String::new(),
@@ -301,6 +314,7 @@ pub fn previews(app: &AppHandle) -> Vec<BotMessagePreview> {
             preview.pending = known
                 .waiting
                 .iter()
+                .chain(here)
                 .map(|session| shown(&known.host, session))
                 .collect();
             Some(preview)
@@ -598,7 +612,10 @@ pub fn forget_moved(app: &AppHandle, host: &str, bot: &str) -> Result<(), AppErr
     }
     let mut known = lock(&store.known);
     known.retain(|known| known.host != host || known.bot.id != bot);
-    store.save(&known)
+    store.save(&known)?;
+    drop(known);
+    host_projects_app::forget(app, &format!("{bot}@{host}"));
+    Ok(())
 }
 
 /// The page of a conversation. The newest one also brings what is not saved yet, and from then on

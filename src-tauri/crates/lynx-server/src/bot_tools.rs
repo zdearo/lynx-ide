@@ -15,9 +15,10 @@ use crate::{bot_daemon, browser_tools};
 
 pub(crate) const REQUEST: &str = "bot_request";
 pub(crate) const ATTACH_IMAGE: &str = "bot_attach_image";
+pub(crate) const DESKTOP_TASK: &str = "bot_desktop_task";
 const BROWSER: &str = "browser_";
 
-pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request (contas que a pessoa liberou para você; também exigem o computador dela conectado; publicar review ainda não está disponível aqui), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
+pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request (contas que a pessoa liberou para você; também exigem o computador dela conectado; publicar review ainda não está disponível aqui), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat. Projetos do computador da pessoa aparecem em bot_list_workspaces com computer \"desktop\": peça acesso com bot_request, delegue com bot_desktop_task (não use lynx_* neles) e passe o projectId em bot_attach_image e nos comandos em segundo plano. Cada resposta chega depois nesta conversa.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut all = vec![
@@ -40,8 +41,25 @@ pub(crate) fn definitions() -> Vec<Value> {
             }, "required": ["projectId", "path"] },
         }),
     ];
+    all.push(json!({
+        "name": DESKTOP_TASK,
+        "description": "Delega uma tarefa a um worker num projeto do computador da pessoa (liberado com bot_request). O relatório chega nesta conversa.",
+        "inputSchema": { "type": "object", "properties": {
+            "projectId": { "type": "string", "description": "Id ou nome de um projeto com computer \"desktop\"." },
+            "task": { "type": "string", "description": "O que fazer e como saber que ficou pronto." },
+            "agent": { "type": "string", "enum": ["claude", "codex", "opencode"] },
+            "worktree": { "type": "string", "enum": ["current", "new"], "description": "new abre um worktree separado." },
+        }, "required": ["projectId", "task"] },
+    }));
     all.extend(bot_private::definitions());
-    all.extend(bot_command_tools::definitions());
+    all.extend(bot_command_tools::definitions().into_iter().map(|mut tool| {
+        let schema = &mut tool["inputSchema"]["properties"];
+        schema["projectId"] = json!({ "type": "string", "description": "Projeto do computador da pessoa onde o comando roda ou rodou; sem isso, neste host." });
+        if tool["name"] == bot_command_tools::START_COMMAND {
+            tool["inputSchema"]["properties"]["worktree"] = json!({ "type": "string", "description": "Nome da pasta do worktree do projeto no computador." });
+        }
+        tool
+    }));
     all.extend(connector_tools::definitions());
     all.extend(agent_tool_definitions::list());
     all
@@ -78,7 +96,7 @@ impl ToolTransport for HostCli {
                 arguments: arguments.clone(),
             }));
         }
-        if [REQUEST, ATTACH_IMAGE, LIST_BOTS, MESSAGE].contains(&tool)
+        if [REQUEST, ATTACH_IMAGE, DESKTOP_TASK, LIST_BOTS, MESSAGE].contains(&tool)
             || bot_command_tools::handles(tool)
         {
             return ask(BotRequest::Tool {
@@ -101,7 +119,7 @@ impl ToolTransport for HostCli {
                 .is_some_and(|grants| grants.iter().any(|grant| grant["id"] == project));
             if !granted {
                 return Err(format!(
-                    "Você não tem acesso ao projeto {project}. Peça com {REQUEST}."
+                    "Você não tem acesso ao projeto {project}. Peça com {REQUEST}. Se ele é do computador da pessoa, delegue com {DESKTOP_TASK}."
                 ));
             }
         }

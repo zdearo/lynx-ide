@@ -23,6 +23,8 @@ import { copy } from "@/ui-copy";
 export function BotAccess({ botId }: { botId: string }) {
   const [grants, setGrants] = useState<Grant[] | null>(null);
   const [open, setOpen] = useState(false);
+  // What a host's bot was let into on this computer.
+  const [here, setHere] = useState<Grant[]>([]);
   const text = copy.bots.access;
 
   useEffect(() => {
@@ -34,10 +36,25 @@ export function BotAccess({ botId }: { botId: string }) {
       .catch((error: unknown) =>
         toast.error(text.revokeFailed, { description: errorMessage(error) }),
       );
+    unwrap(commands.botsDesktopGrants(botId))
+      .then((found) => {
+        if (current) setHere(found);
+      })
+      .catch((error: unknown) =>
+        toast.error(text.revokeFailed, { description: errorMessage(error) }),
+      );
     return () => {
       current = false;
     };
   }, [botId, text.revokeFailed]);
+
+  async function revokeHere(repoId: string) {
+    try {
+      setHere(await unwrap(commands.botsRevokeDesktopAccess(botId, repoId)));
+    } catch (error) {
+      toast.error(text.revokeFailed, { description: errorMessage(error) });
+    }
+  }
 
   async function revoke(repoId: string) {
     try {
@@ -52,7 +69,9 @@ export function BotAccess({ botId }: { botId: string }) {
       <BotConfigRow
         label={text.projects}
         summary={
-          grants === null ? text.loading : text.accessCount(grants.length)
+          grants === null
+            ? text.loading
+            : text.accessCount(grants.length + here.length)
         }
         onClick={() => setOpen(true)}
       />
@@ -85,6 +104,31 @@ export function BotAccess({ botId }: { botId: string }) {
                 />
               ))}
             </ul>
+          )}
+          {here.length > 0 && (
+            <>
+              <h3 className="text-ui font-medium">{text.desktopProjects}</h3>
+              <ul
+                role="list"
+                aria-label={text.desktopProjects}
+                className="grid gap-1"
+              >
+                {here.map((grant) => (
+                  <DetailRow
+                    key={grant.id}
+                    title={grant.name}
+                    action={
+                      <TooltipIconButton
+                        label={text.revokeLabel(grant.name)}
+                        onClick={() => void revokeHere(grant.id)}
+                      >
+                        <XIcon />
+                      </TooltipIconButton>
+                    }
+                  />
+                ))}
+              </ul>
+            </>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>

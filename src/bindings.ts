@@ -784,6 +784,7 @@ export const events = {
 	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
 	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
 	remoteChatReset: makeEvent<RemoteChatReset>("remote-chat-reset"),
+	remoteChatWorkers: makeEvent<RemoteChatWorkers>("remote-chat-workers"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
 	terminalClosed: makeEvent<TerminalClosed>("terminal-closed"),
 	terminalCreated: makeEvent<TerminalCreated>("terminal-created"),
@@ -2717,6 +2718,11 @@ export type QueuedMessage = {
 /**  What happened to a host's conversation can no longer be replayed: the screen reads it again. */
 export type RemoteChatReset = {
 	session: string,
+};
+
+/**  The workers a host's conversation has, sent along when it is read. */
+export type RemoteChatWorkers = {
+	workers: ChatRecord[],
 };
 
 export type RemoteCheckout = {

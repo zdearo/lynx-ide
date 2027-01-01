@@ -16,6 +16,8 @@ import {
 } from "@/bindings";
 import { groups, groupOf } from "@/bots/activity/activity-model";
 import { BotAvatar } from "@/bots/BotAvatar";
+import { isHostBot } from "@/bots/bots-store";
+import { WorkersBlock } from "@/chat/WorkersBlock";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { workerSituation } from "@/bots/bot-face";
 import { threadAge } from "@/bots/thread-age";
@@ -69,6 +71,11 @@ export function BotWorkList({
     () => workLocationIndex(repos, worktrees),
     [repos, worktrees],
   );
+  // A host's folders are no checkout of this window: its folder and machine say where.
+  const located = (path: string) =>
+    isHostBot(bot.id)
+      ? `${path.split("/").pop()} · ${bot.team ?? ""}`
+      : describeWorkLocation(locations.get(path));
   const rows = worktree
     ? source.rows.filter((item) => item.teamWorktree === worktree)
     : source.rows;
@@ -88,13 +95,11 @@ export function BotWorkList({
           bot={bot.id}
           origin={origin}
           unavailable={source.unavailable}
-          executionLocation={describeWorkLocation(
-            locations.get(item.executionWorktree),
-          )}
+          executionLocation={located(item.executionWorktree)}
           teamLocation={
             item.executionWorktree === item.teamWorktree
               ? null
-              : describeWorkLocation(locations.get(item.teamWorktree))
+              : located(item.teamWorktree)
           }
           onBack={() => setSelected(null)}
         />
@@ -140,9 +145,7 @@ export function BotWorkList({
                   <li key={row.id}>
                     <WorkRow
                       item={row}
-                      location={describeWorkLocation(
-                        locations.get(row.executionWorktree),
-                      )}
+                      location={located(row.executionWorktree)}
                       onOpen={() => setSelected(row.id)}
                     />
                   </li>
@@ -438,16 +441,22 @@ function BotWorkDetail({
           </div>
         </details>
       )}
+      {/* A host's worker opens no checkout here: its card is the way into it. */}
+      {isHostBot(bot) && item.sessionId && (
+        <WorkersBlock sessions={[item.sessionId]} plain />
+      )}
       <div className="flex flex-wrap gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={blocked}
-          onClick={() => void open(false)}
-        >
-          <ArrowSquareOutIcon aria-hidden="true" />
-          {text.openWorker}
-        </Button>
+        {!isHostBot(bot) && (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={blocked}
+            onClick={() => void open(false)}
+          >
+            <ArrowSquareOutIcon aria-hidden="true" />
+            {text.openWorker}
+          </Button>
+        )}
         {item.reports.some((report) => report.hasChanges) && (
           <Button
             variant="secondary"

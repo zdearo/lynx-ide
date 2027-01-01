@@ -20,6 +20,7 @@ use lynx_core::changes::change_list::ChangedFile;
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
+use lynx_core::orchestration::bot_work::{BotWorkItem, BotWorkStatus};
 use lynx_server::bot_rpc::{
     BotChange, BotRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents, HostHistory,
     HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
@@ -1117,8 +1118,24 @@ for line in sys.stdin:
         done = subprocess.run([os.environ["LYNX_BIN"], "--cli", tool, json.dumps(arguments)],
                               capture_output=True, text=True)
         say(tool + " " + str(done.returncode) + ": " + done.stdout + done.stderr + "\n")
+    def ask(tool, tool_input):
+        out({"type": "control_request", "request_id": tool, "request": {
+            "subtype": "can_use_tool", "tool_name": tool, "tool_use_id": tool, "input": tool_input}})
+        return json.loads(sys.stdin.readline())["response"]["response"]["behavior"]
+    # A bot whose worker asks for a permission and then a question, and what comes back.
+    if "PERMITDONE" in content:
+        say("the worker was answered")
+    elif "PERMITTASK" in content:
+        first = ask("Bash", {"command": "rm x"})
+        second = ask("AskUserQuestion", {"questions": [{"question": "Which?", "header": "Pick",
+                     "multiSelect": False, "options": [{"label": "A", "description": "a"}]}]})
+        say("PERMITDONE " + first + " " + second)
+    elif "permitstaff" in content:
+        cli("lynx_member_add", {"role": "Asker", "task": "PERMITTASK", "criterion": "it is done",
+                                "target": {"projectId": "p1"}})
+        cli("lynx_worker_start", {"memberId": "Asker", "worktree": "new"})
     # A command left running, what is said once it ends, and a key read from the environment.
-    if "deixou rodando terminou" in content:
+    elif "deixou rodando terminou" in content:
         say("woken " + content)
     elif "runbg" in content:
         cli("bot_start_command", {"command": "while [ ! -f \"$HOME/gate\" ]; do sleep 0.1; done; echo finished-$((40+2))"})
@@ -1751,19 +1768,144 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
     assert!(said.contains("lynx_member_add 0"), "{said}");
     assert!(said.contains("lynx_worker_start 0"), "{said}");
     assert!(said.contains("bot_memory_update 0"), "{said}");
+    assert!(
+        seen.iter().any(|update| matches!(
+            update,
+            HostUpdate::Worker { started } if started.role == "Dev" && started.parent == session
+        )),
+        "the desktop was not told of the worker"
+    );
     let history: HostHistory = server.rpc(bot(BotRequest::History {
-        session,
+        session: session.clone(),
         before: None,
     }));
+    // The conversation has the worker's card, and the worker a transcript of its own.
+    let [worker] = history.workers.as_slice() else {
+        panic!("{:?}", history.workers);
+    };
+    assert_eq!(worker.parent.as_deref(), Some(session.as_str()));
+    assert!(history.page.items.contains(&worker.id));
+    let transcript: HostHistory = server.rpc(bot(BotRequest::History {
+        session: worker.id.clone(),
+        before: None,
+    }));
+    let work: Vec<BotWorkItem> = server.rpc(bot(BotRequest::Work {
+        id: made.id.clone(),
+        origin: None,
+    }));
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0].status, BotWorkStatus::Done);
+    assert_eq!(work[0].agent.as_deref(), Some("claude"));
+    assert!(work[0].reports[0].body.contains("WORKERDONE"), "{work:?}");
     // The worker ran in a worktree of its own, outside the project's checkout.
-    let items = history.page.items;
+    let items = transcript.page.items;
     let worktrees = home
         .canonicalize()
         .unwrap()
         .join(".lynx-server/bots/worktrees");
     let expected = format!("WORKERDONE in {}/", worktrees.display());
     assert!(items.contains(&expected), "{items}");
-    assert!(!items.contains(r#""kind":"worker""#), "{items}");
+
+    // A worker's permission and its question wait for the person, who answers them.
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: session.clone(),
+        text: "permitstaff".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup {
+            orchestration: true,
+            projects: vec![HostProject {
+                id: "p1".into(),
+                name: "project".into(),
+                path: project.clone(),
+            }],
+        },
+    }));
+    // Of the events up to the one wanted, the session of the worker that said it.
+    let asked =
+        |server: &mut Server, cursor: &mut LogCursor, wanted: &dyn Fn(&ChatEvent) -> bool| {
+            for _ in 0..200 {
+                let events: HostEvents = server.rpc(bot(BotRequest::Events {
+                    epoch: Some(cursor.epoch),
+                    after: cursor.seq,
+                    wait_ms: 100,
+                }));
+                *cursor = events.cursor;
+                for item in events.items {
+                    if let HostUpdate::Event { event } = item.update
+                        && wanted(&event)
+                    {
+                        assert_eq!(item.parent.as_deref(), Some(session.as_str()));
+                        return (item.session, event);
+                    }
+                }
+            }
+            panic!("the worker never asked");
+        };
+    let waiting = |server: &mut Server| {
+        let bots: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+        bots[0].waiting.clone()
+    };
+    let (worker, event) = asked(&mut server, &mut cursor, &|event| {
+        matches!(event, ChatEvent::Permission { .. })
+    });
+    let ChatEvent::Permission { id, choices, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(waiting(&mut server), std::slice::from_ref(&session));
+    let open: HostHistory = server.rpc(bot(BotRequest::History {
+        session: worker.clone(),
+        before: None,
+    }));
+    assert!(
+        open.pending
+            .iter()
+            .any(|event| matches!(event, ChatEvent::Permission { .. })),
+        "{:?}",
+        open.pending
+    );
+    let work: Vec<BotWorkItem> = server.rpc(bot(BotRequest::Work {
+        id: made.id.clone(),
+        origin: None,
+    }));
+    assert!(
+        work.iter()
+            .any(|item| item.status == BotWorkStatus::NeedsYou),
+        "{work:?}"
+    );
+    let _: Value = server.rpc(bot(BotRequest::Answer {
+        session: worker,
+        permission: id,
+        choice: choices[0].id.clone(),
+    }));
+    let (worker, event) = asked(&mut server, &mut cursor, &|event| {
+        matches!(event, ChatEvent::Question { .. })
+    });
+    let ChatEvent::Question { id, .. } = event else {
+        unreachable!()
+    };
+    let _: Value = server.rpc(bot(BotRequest::Reply {
+        session: worker,
+        question: id,
+        answers: vec![vec!["A".into()]],
+    }));
+    let said = std::cell::RefCell::new(String::new());
+    events_until(&mut server, &mut cursor, |update| {
+        if let HostUpdate::Event {
+            event: ChatEvent::Message { text },
+        } = update
+        {
+            said.borrow_mut().push_str(text);
+        }
+        said.borrow().contains("the worker was answered")
+    });
+    assert!(
+        said.borrow().contains("PERMITDONE allow allow"),
+        "{}",
+        said.borrow()
+    );
+    assert!(waiting(&mut server).is_empty());
 }
 
 #[test]
@@ -1889,25 +2031,52 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
     });
 
     // A second bot, so its member has a name of its own.
-    let other: BotSummary = server.rpc(bot(BotRequest::Create {
-        bot: NewBot {
-            name: "Caio".into(),
-            color: "sky".into(),
-            face: None,
-            provider: "claude".into(),
-            model: None,
-            instructions: "Be Caio.".into(),
-            team: None,
-        },
-    }));
-    grant_project(home, &other.id);
-    let session = format!("bot:{}:main", other.id);
+    let another = |server: &mut Server, name: &str| -> String {
+        let made: BotSummary = server.rpc(bot(BotRequest::Create {
+            bot: NewBot {
+                name: name.into(),
+                color: "sky".into(),
+                face: None,
+                provider: "claude".into(),
+                model: None,
+                instructions: "Work.".into(),
+                team: None,
+            },
+        }));
+        grant_project(home, &made.id);
+        made.id
+    };
+    let other = another(&mut server, "Caio");
+    let session = format!("bot:{other}:main");
     let before: HostHistory = server.rpc(bot(BotRequest::History {
         session: session.clone(),
         before: None,
     }));
     let worker = linger(&mut server, &mut { before.cursor }, &session);
-    let _: Value = server.rpc(bot(BotRequest::Delete { id: other.id }));
+    // One worker stopped by itself, as its card and the Work view do.
+    let work: Vec<BotWorkItem> = server.rpc(bot(BotRequest::Work {
+        id: other.clone(),
+        origin: None,
+    }));
+    let _: Value = server.rpc(bot(BotRequest::StopWorker {
+        session: session.clone(),
+        member: work[0].member_id.clone(),
+    }));
+    assert!(gone(&worker), "Stop worker left the worker running");
+    let work: Vec<BotWorkItem> = server.rpc(bot(BotRequest::Work {
+        id: other.clone(),
+        origin: None,
+    }));
+    assert_eq!(work[0].status, BotWorkStatus::Stopped, "{work:?}");
+
+    let other = another(&mut server, "Duda");
+    let session = format!("bot:{other}:main");
+    let before: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let worker = linger(&mut server, &mut { before.cursor }, &session);
+    let _: Value = server.rpc(bot(BotRequest::Delete { id: other }));
     assert!(gone(&worker), "Delete left the worker running");
 }
 

@@ -8,8 +8,9 @@ use lynx_core::bots::bot_triggers::TriggerRequest;
 use lynx_core::bots::mcp_policy_store::RuleMode;
 use lynx_core::chat::chat_dispatch::PromptText;
 use lynx_core::chat::chat_queue::QueuedMessage;
+use lynx_core::chat::worker_runs::WorkerStarted;
 use lynx_core::chat::{ChatEvent, PromptImage};
-use lynx_core::storage::ChatPage;
+use lynx_core::storage::{ChatPage, ChatRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -81,6 +82,16 @@ pub enum BotRequest {
     Cancel {
         session: String,
     },
+    /// Stops one worker of a conversation.
+    StopWorker {
+        session: String,
+        member: String,
+    },
+    /// The bot's Work view, or that of one of its conversations.
+    Work {
+        id: String,
+        origin: Option<String>,
+    },
     /// What happened after `after`, waiting up to `wait_ms` for something to. Without an epoch it
     /// only says where the log is.
     Events {
@@ -128,6 +139,7 @@ impl BotRequest {
                 | Self::Memory { .. }
                 | Self::Threads { .. }
                 | Self::History { .. }
+                | Self::Work { .. }
                 | Self::Events { .. }
                 | Self::Retire
                 | Self::Manage {
@@ -308,6 +320,9 @@ pub struct HostHistory {
     pub queue: Vec<QueuedMessage>,
     pub pending: Vec<ChatEvent>,
     pub cursor: Cursor,
+    /// Who the conversation put to work.
+    #[serde(default)]
+    pub workers: Vec<ChatRecord>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -323,6 +338,9 @@ pub struct HostEvents {
 pub struct HostEvent {
     pub seq: u64,
     pub session: String,
+    /// The conversation that started `session`, when it is a worker.
+    #[serde(default)]
+    pub parent: Option<String>,
     pub update: HostUpdate,
 }
 
@@ -335,5 +353,9 @@ pub enum HostUpdate {
     Queue {
         queue: Vec<QueuedMessage>,
         sent: Option<PromptText>,
+    },
+    /// A worker the conversation started.
+    Worker {
+        started: Box<WorkerStarted>,
     },
 }

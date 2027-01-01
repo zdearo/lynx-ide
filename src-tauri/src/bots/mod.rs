@@ -41,6 +41,7 @@ pub mod channel_turns;
 pub mod claude_cli;
 pub mod confidential_ledger;
 pub mod host_bots;
+pub mod host_workers;
 pub use lynx_core::bots::{
     base_instructions, bot_execution_policy, bot_folder, bot_mcp, bot_memory, bot_memory_capture,
     bot_processes, bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models,

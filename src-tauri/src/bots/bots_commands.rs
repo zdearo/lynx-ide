@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_workers;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
@@ -1664,6 +1665,7 @@ pub async fn bots_workers(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_work(
+    app: AppHandle,
     orchestration: State<'_, Arc<Orchestration>>,
     root: State<'_, Arc<BotsRoot>>,
     history: State<'_, Arc<crate::chat::chat_history::ChatHistory>>,
@@ -1674,6 +1676,9 @@ pub async fn bots_work(
     let orchestration = Arc::clone(orchestration.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
+        if let Some((bot, host)) = host_bots::split(&bot) {
+            return host_workers::work(&app, host, bot, origin.as_deref());
+        }
         bot_folder::BotFolder::existing(&root.0, &bot)?;
         if let Some(origin) = &origin
             && !origin
@@ -1683,12 +1688,7 @@ pub async fn bots_work(
             return Err(AppError::ChangeRefused("Unknown bot work origin"));
         }
         let mut work = orchestration.bot_work(&bot, origin.as_deref())?;
-        for item in &mut work {
-            if let Some((agent, model)) = history.database().chat_member_launch(&item.member_id)? {
-                item.agent = Some(agent);
-                item.model = model;
-            }
-        }
+        lynx_core::orchestration::bot_work::with_launch(&mut work, history.database())?;
         Ok(work)
     })
     .await

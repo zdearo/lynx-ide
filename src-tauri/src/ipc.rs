@@ -11,7 +11,7 @@ use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
     BotCommandsChanged, BotConnectionsChanged, BotPrivateChanged, BotReplyDelta, BotsChanged,
-    ChatMessageAdded, RemoteChatReset,
+    ChatMessageAdded, RemoteChatReset, RemoteChatWorkers,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
 use crate::browser::page_share_commands as page_share;
@@ -450,6 +450,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             BotCommandsChanged,
             BotsChanged,
             RemoteChatReset,
+            RemoteChatWorkers,
             BotConnectionsChanged,
             ChatMessageAdded,
             BotPrivateChanged,

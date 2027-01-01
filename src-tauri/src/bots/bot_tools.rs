@@ -414,12 +414,24 @@ impl BotTools {
             );
         }
         let roots = self.repos.folders_of(&request.project_id);
-        let (name, bytes) = image_file::read(
-            &roots,
-            &request.path,
-            request.worktree.as_deref(),
-            MAX_IMAGE_BYTES,
-        )?;
+        let worktree = request.worktree.as_deref();
+        let local = image_file::read(&roots, &request.path, worktree, MAX_IMAGE_BYTES);
+        let remote;
+        let (name, bytes) = match local {
+            Ok(found) => found,
+            Err(error) => {
+                let name = request.path.rsplit('/').next().unwrap_or_default();
+                remote = self
+                    .repos
+                    .remote_png(&request.project_id, &request.path, worktree)
+                    .filter(|_| name.to_ascii_lowercase().ends_with(".png"))
+                    .ok_or(error)??;
+                if remote.len() > MAX_IMAGE_BYTES {
+                    return Err("O PNG é maior que 4 MiB.".into());
+                }
+                (name, remote)
+            }
+        };
         // An access change during the filesystem read is not permission to publish.
         if !has_grant()? {
             return Err("O acesso ao projeto foi revogado.".into());

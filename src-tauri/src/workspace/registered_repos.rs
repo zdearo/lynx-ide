@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use tauri::{AppHandle, Manager};
 
 use crate::bots::bot_access::{RegisteredRepos, RepoRef};
@@ -11,6 +13,7 @@ use crate::remote::RemoteState;
 
 use super::workspace_models::WorktreeInfo;
 use super::workspace_service::WorkspaceService;
+use super::worktree_target::WorktreeTarget;
 
 pub struct RegisteredWorkspaces(pub AppHandle);
 
@@ -58,6 +61,43 @@ impl RegisteredRepos for RegisteredWorkspaces {
             .into_iter()
             .map(|tree| (tree.path, tree.is_main))
             .collect())
+    }
+
+    fn remote_png(
+        &self,
+        repo_id: &str,
+        relative: &str,
+        worktree: Option<&str>,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let service = self.0.state::<WorkspaceService>();
+        let remote = self.0.try_state::<Arc<RemoteState>>()?;
+        let mut found = None;
+        for tree in self.project_worktrees(repo_id).ok()? {
+            let Ok(Some((_, entry))) = remote.workspace_for_key(&tree.path) else {
+                continue;
+            };
+            let folder = entry.checkout.path.trim_end_matches('/').rsplit('/').next();
+            if worktree.is_some_and(|name| Some(name) != folder) {
+                continue;
+            }
+            // The host reads it by the same rules as its Files view.
+            let Ok(image) = WorktreeTarget::resolve(&service, &remote, &tree.path)
+                .and_then(|target| target.read_file_image(relative.to_owned()))
+            else {
+                continue;
+            };
+            if found.is_some() {
+                return Some(Err(
+                    "Esse PNG existe em mais de um worktree. Informe worktree.".into(),
+                ));
+            }
+            found = Some(
+                STANDARD
+                    .decode(image.data)
+                    .map_err(|_| "O host devolveu uma imagem inválida.".to_owned()),
+            );
+        }
+        found
     }
 
     fn folders_of(&self, repo_id: &str) -> Vec<PathBuf> {

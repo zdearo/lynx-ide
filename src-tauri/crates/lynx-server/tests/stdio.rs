@@ -1942,8 +1942,9 @@ echo started >> "$HOME/starts"
 read -r init
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
 while read -r prompt; do
+case "$prompt" in *control_request*) continue;; esac
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"before"}}}'
-while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+while [ -d "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep 0.05; done
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"after"}}}'
 echo '{"type":"result","is_error":false}'
 done
@@ -2095,6 +2096,7 @@ lynx() {{ "{exe}" --cli "$@" >>"$HOME/tools" 2>&1; }}
 read -r init
 echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"initialize"}}}}'
 while read -r prompt; do
+case "$prompt" in *control_request*) continue;; esac
 case "$prompt" in
 *ZZDELEGATE*)
   lynx lynx_member_add '{{"role":"Counter","task":"count the files"}}'
@@ -2314,7 +2316,7 @@ read -r prompt
 echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'
 read -r answer
 echo "$answer" >> "$HOME/answers"
-while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+while [ -d "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep 0.05; done
 echo '{"type":"result","is_error":false}'
 while read -r more; do echo "$more" >> "$HOME/answers"; done
 "#,
@@ -2395,8 +2397,9 @@ echo started >> "$HOME/starts"
 read -r init
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
 while read -r prompt; do
+case "$prompt" in *control_request*) continue;; esac
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"before"}}}'
-while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+while [ -d "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep 0.05; done
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"after"}}}'
 echo '{"type":"result","is_error":false}'
 done

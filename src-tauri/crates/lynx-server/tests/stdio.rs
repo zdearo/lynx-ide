@@ -14,14 +14,15 @@ use lynx_core::bots::bot_memory::MemoryView;
 use lynx_core::bots::bot_move::{MoveRequest, transfer};
 use lynx_core::bots::bot_skills::{self, ManagedBotSkill};
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::channel::NewChannel;
 use lynx_core::bots::mcp_policy_store::{RuleMode, ServerRule};
 use lynx_core::changes::change_list::ChangedFile;
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
 use lynx_server::bot_rpc::{
-    BotChange, BotRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents, HostHistory,
-    HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
+    BotChange, BotRequest, ChannelRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents,
+    HostHistory, HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
 };
 use lynx_server::protocol::{
     self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
@@ -1098,6 +1099,12 @@ if "--no-session-persistence" in sys.argv and "--system-prompt-file" in sys.argv
     print("NO_UPDATE" if '"pullRequest":9' in asked else "report " + ("safe" if safe else "unsafe"))
     sys.exit()
 
+# A channel's router: one question about who answers.
+if "--system-prompt" in sys.argv and "membros de um canal" in sys.argv[sys.argv.index("--system-prompt") + 1]:
+    sys.stdin.read()
+    print(json.dumps({"answer": ["leo"]}))
+    sys.exit()
+
 # The memory capture: one question, one answer.
 if "--system-prompt" in sys.argv:
     sys.stdin.read()
@@ -1116,8 +1123,25 @@ for line in sys.stdin:
         done = subprocess.run([os.environ["LYNX_BIN"], "--cli", tool, json.dumps(arguments)],
                               capture_output=True, text=True)
         say(tool + " " + str(done.returncode) + ": " + done.stdout + done.stderr + "\n")
+    # A member of a channel: what it is asked is the person's last line it was told.
+    if "Membros do canal:" in content:
+        me = "Bia" if "como Bia." in content else "Leo"
+        last = [line for line in str(message["message"]["content"]).split("\n") if '"de":"Pessoa"' in line]
+        last = last[-1] if last else ""
+        if "permission" in last:
+            out({"type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "t1",
+                "input": {"command": "rm x"}}})
+            answer = json.loads(sys.stdin.readline())
+            say(me + " " + answer["response"]["response"]["behavior"])
+        elif "hang" in last:
+            say(me + " hanging")
+            interrupt = json.loads(sys.stdin.readline())
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": interrupt["request_id"]}})
+        else:
+            say(me + " here")
     # A bot that has to be let into a project first, and what it does once it is.
-    if "askaccess" in content:
+    elif "askaccess" in content:
         cli("bot_request", {"kind": "project", "items": ["project"], "reason": "to read it"})
         cli("lynx_member_add", {"role": "Early", "task": "t", "criterion": "c", "target": {"projectId": "p1"}})
         cli("bot_attach_image", {"projectId": "p1", "path": "shot.png"})
@@ -2813,4 +2837,159 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         project: "p1".into(),
     }));
     assert!(grants.is_empty());
+}
+
+#[test]
+fn a_channel_of_a_hosts_bots_takes_turns_routes_asks_and_stops() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command.env("SHELL", "/bin/sh");
+    });
+    server.hello();
+    for name in ["Bia", "Leo"] {
+        let _: BotSummary = server.rpc(bot(BotRequest::Create {
+            bot: NewBot {
+                name: name.into(),
+                color: "sky".into(),
+                face: None,
+                provider: "claude".into(),
+                model: None,
+                instructions: "Help.".into(),
+                team: None,
+            },
+        }));
+    }
+    let channel = |server: &mut Server, request: ChannelRequest| -> Value {
+        server.rpc(bot(BotRequest::Channel { request }))
+    };
+    channel(
+        &mut server,
+        ChannelRequest::Create {
+            channel: NewChannel {
+                name: "Team".into(),
+                members: vec!["bia".into(), "leo".into()],
+            },
+        },
+    );
+    let session = "channel:team".to_owned();
+    let history = |server: &mut Server| -> HostHistory {
+        server.rpc(bot(BotRequest::History {
+            session: session.clone(),
+            before: None,
+        }))
+    };
+    let mut cursor = history(&mut server).cursor;
+    let send = |server: &mut Server, text: &str| {
+        let _: Value = server.rpc(bot(BotRequest::Send {
+            session: session.clone(),
+            text: text.into(),
+            images: Vec::new(),
+            plan: false,
+            capture: false,
+            setup: Default::default(),
+        }));
+    };
+    let ended = |update: &HostUpdate| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    };
+    let speakers = |updates: &[HostUpdate]| -> Vec<String> {
+        updates
+            .iter()
+            .filter_map(|update| match update {
+                HostUpdate::Event {
+                    event: ChatEvent::Speaker { bot },
+                } => Some(bot.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Both named: both answer, in the channel's order.
+    send(&mut server, "@Bia @Leo hello");
+    let seen = events_until(&mut server, &mut cursor, ended);
+    assert_eq!(speakers(&seen), ["bia", "leo"]);
+    assert_eq!(text_of(&seen), "Bia hereLeo here", "{}", serde_json::to_string(&seen).unwrap());
+
+    // Nobody named: the router picks.
+    send(&mut server, "who can look?");
+    let seen = events_until(&mut server, &mut cursor, ended);
+    assert_eq!(speakers(&seen), ["leo"], "{}", text_of(&seen));
+
+    // A member's permission waits in the channel and is answered there.
+    send(&mut server, "@Bia permission");
+    let seen = events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::Permission { .. }
+            }
+        )
+    });
+    let (permission, choice) = seen
+        .iter()
+        .find_map(|update| match update {
+            HostUpdate::Event {
+                event: ChatEvent::Permission { id, choices, .. },
+            } => Some((*id, choices[0].id.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let listed = channel(&mut server, ChannelRequest::List);
+    assert_eq!(listed[0]["waiting"], true, "{listed}");
+    let _: Value = server.rpc(bot(BotRequest::Answer {
+        session: session.clone(),
+        permission,
+        choice,
+    }));
+    let seen = events_until(&mut server, &mut cursor, ended);
+    assert_eq!(text_of(&seen), "Bia allow");
+
+    // Stop ends who is writing, and who waited does not write.
+    send(&mut server, "@Bia @Leo hang");
+    events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::Message { .. }
+            }
+        )
+    });
+    let _: Value = server.rpc(bot(BotRequest::Cancel {
+        session: session.clone(),
+    }));
+    let seen = events_until(&mut server, &mut cursor, ended);
+    assert!(speakers(&seen).is_empty(), "{:?}", speakers(&seen));
+
+    let saved = history(&mut server).page.items;
+    assert!(
+        saved.contains("Bia here") && saved.contains("Leo here"),
+        "{saved}"
+    );
+
+    // A member leaves, and the channel goes with its conversation.
+    let updated = channel(
+        &mut server,
+        ChannelRequest::UpdateMembers {
+            id: "team".into(),
+            members: vec!["leo".into()],
+        },
+    );
+    assert_eq!(updated["members"], serde_json::json!(["leo"]));
+    channel(&mut server, ChannelRequest::Delete { id: "team".into() });
+    assert_eq!(
+        channel(&mut server, ChannelRequest::List),
+        serde_json::json!([])
+    );
 }

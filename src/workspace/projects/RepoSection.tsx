@@ -18,7 +18,9 @@ import { useDialogStore } from "@/dialog-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
 import { useTerminalStore } from "@/terminal/terminal-store";
+import { MachineBadge } from "@/remote/MachineBadge";
 import { LinkedRemotePreparationRows } from "@/remote/RemoteProjectRows";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
 import { copy } from "@/ui-copy";
@@ -104,6 +106,8 @@ function RepoSectionView({
     useEditorStore.getState().show(main.path, null);
     useChatStore.getState().fresh(main.path);
   };
+  // Only a project that lives on a machine; a local one with remote worktrees stays local.
+  const machine = isSshWorktreeKey(repo.path) ? main?.destination : undefined;
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const openingIcon = useRef(false);
 
@@ -137,7 +141,12 @@ function RepoSectionView({
           }
           data-project-id={repo.id}
           {...reorder(repo.id, allProjectIds, shownProjectIds())}
-          aria-describedby={folded ? `repo-summary-${repo.id}` : undefined}
+          aria-describedby={
+            cn(
+              machine && `repo-machine-${repo.id}`,
+              folded && `repo-summary-${repo.id}`,
+            ) || undefined
+          }
           aria-disabled={holdsSession || undefined}
           onClick={() => {
             if (!holdsSession) toggleRepo(repo.id);
@@ -154,6 +163,13 @@ function RepoSectionView({
           >
             {repo.name}
           </span>
+          {machine && (
+            <MachineBadge
+              id={`repo-machine-${repo.id}`}
+              hostId={machine.hostId}
+              label={machine.label}
+            />
+          )}
           <WindowOwnerBadge owner={windowOwner} />
           {repo.missing && (
             <span className="shrink-0 text-meta font-normal text-muted-foreground">

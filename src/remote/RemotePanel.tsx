@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AddMachineDialog } from "@/remote/AddMachineDialog";
 import { useHostChats } from "@/remote/host-chats";
+import { HostDot } from "@/remote/MachineBadge";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { machineCopy } from "@/ui-copy/machines";
@@ -16,16 +17,7 @@ export function HostStatus({ phase }: { phase: HostPhase }) {
       title={copy.hostCheck}
       className="inline-flex shrink-0 items-center gap-1.5 text-meta font-normal text-muted-foreground"
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-1.5 rounded-full border border-current",
-          phase === "connected" && "border-live bg-live",
-          phase === "unsupported" && "border-destructive bg-destructive",
-          (phase === "connecting" || phase === "reconnecting") &&
-            "motion-safe:animate-pulse",
-        )}
-      />
+      <HostDot phase={phase} />
       {copy.hostPhase[phase]}
     </span>
   );

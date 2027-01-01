@@ -664,8 +664,11 @@ const Composer = memo(function Composer({
                   size="icon-xs"
                   label={machineCopy.editPending(name)}
                   onClick={() => {
-                    setText(message.text);
-                    setImages(message.images);
+                    // What is already being typed stays below it.
+                    setText((draft) =>
+                      draft ? `${message.text}\n${draft}` : message.text,
+                    );
+                    add(message.images);
                     useChatStore.getState().unpend(chat, index);
                     field.current?.focus();
                   }}

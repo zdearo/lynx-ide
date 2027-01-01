@@ -19,6 +19,8 @@ import { useDialogStore } from "@/dialog-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
+import { useWatchMachines } from "@/remote/MachineBadge";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { RemoteProjectTaskRow } from "@/remote/RemoteProjectRows";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
 import { copy } from "@/ui-copy";
@@ -107,6 +109,14 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const { active, visibleWorktrees, windowFilter, agents } =
     useWorkspaceScopes();
   const tasks = useRemoteProjectState((state) => state.tasks);
+  useWatchMachines(
+    repos.flatMap((repo) => {
+      const main = worktrees[repo.id]?.find((entry) => entry.isMain);
+      return isSshWorktreeKey(repo.path) && main?.destination
+        ? [main.destination.hostId]
+        : [];
+    }),
+  );
   const sessions = useTerminalStore((state) => state.sessions);
   const chats = useChatStore((state) => state.chats);
   const transcripts = useChatStore((state) => state.transcripts);

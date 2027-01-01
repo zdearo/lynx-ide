@@ -5061,6 +5061,8 @@ export function installMockTauri(scenario: string): void {
         case "remote_host_session_stop":
         case "remote_host_server_update":
         case "remote_host_probe":
+          if (mockRemoteHosts[0]?.status !== "connected")
+            throw new Error("Could not reach the host.");
           return null;
         case "remote_host_folders": {
           const path = String(args.path) || "/home/dev";
@@ -5487,6 +5489,10 @@ export function installMockTauri(scenario: string): void {
   // Test hooks: change the config as if another program had edited the file.
   Object.assign(window, {
     __lynxMock: {
+      /** Drops or restores the mock SSH machine. */
+      setHostStatus(status: string) {
+        for (const host of mockRemoteHosts) host.status = status;
+      },
       probe,
       pendingCommands: () => pendingCommands,
       botHistoryReads: () => ({ ...botHistoryReads }),

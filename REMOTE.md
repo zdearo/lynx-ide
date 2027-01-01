@@ -196,5 +196,4 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 
 - Workers do chat de projeto pelo `WorkerRuns`, com worktree próprio; workers Codex e OpenCode nos bots do host.
 - Bots do host: skills, MCP, ferramentas `browser_*`, ver e parar workers, canais, Work/Files/Connections.
-- Selo e estado da máquina na Home.
 - Etapa 7: os testes de falha e de carga da seção 5.

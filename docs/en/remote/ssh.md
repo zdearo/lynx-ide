@@ -51,7 +51,7 @@ In the Home panel, under **Add project** → **From a remote host**:
 - **Existing checkout**: registers a Git checkout that already exists on the other machine (enter the **Remote path**, such as `/home/me/projects/web`).
 - **Clone**: downloads a repository from a **Git URL**, using the host's own access.
 
-Pick the **SSH host** and confirm. The project shows with the `SSH · <host>` mark. Creating a worktree prepares the repository on the host in the background, from an already published Git base: Lynx never pushes local changes.
+Pick the **SSH host** and confirm. In Home, the project's row carries a badge with the machine and its state: connected, **Offline**, or **Reconnecting** (only after 2 seconds without a connection). Creating a worktree prepares the repository on the host in the background, from an already published Git base: Lynx never pushes local changes.
 
 From there Files, Changes, commits, pull requests, **Fix with AI** and cleaning up a worktree after a merge work as they do locally, but run on the host. Two differences: **Open containing folder** is disabled in the remote explorer (the folder is not on this computer), and commit messages and PR text are drafted by the **host's** agent CLI.
 

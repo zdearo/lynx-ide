@@ -6,10 +6,13 @@ use std::sync::PoisonError;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
-use lynx_core::bots::{bot_command_tools, bot_image_file, bot_mcp, bot_secrets, bot_skills};
+use lynx_core::bots::{
+    bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_skills, mcp_client,
+};
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, PromptImage, ToolActivity};
 use lynx_core::git::worktree_manager;
@@ -114,6 +117,26 @@ impl Daemon {
                 self.rules
                     .set_server_rule(dir, id, &server, mode, &tools)
                     .map_err(failure)?,
+            ),
+            ManageRequest::HomeList => serde_json::to_value(bot_home::list(&self.bots, id)),
+            ManageRequest::HomeRead { file } => {
+                serde_json::to_value(bot_home::read(&self.bots, id, &file))
+            }
+            ManageRequest::HomeSave {
+                file,
+                expected,
+                text,
+            } => serde_json::to_value(bot_home::write(&self.bots, id, &file, &expected, text)),
+            ManageRequest::McpProbe { name } => {
+                serde_json::to_value(mcp_client::probe_saved(dir, &name).map_err(failure)?)
+            }
+            ManageRequest::Identity { create } => serde_json::to_value(
+                if create {
+                    create_incarnation(dir).map(Some)
+                } else {
+                    read_incarnation(dir)
+                }
+                .map_err(failure)?,
             ),
             ManageRequest::Grants => {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)

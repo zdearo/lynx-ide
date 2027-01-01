@@ -17,7 +17,6 @@ pub mod bot_conversation;
 pub mod bot_delete_impact;
 pub mod bot_execution_commands;
 pub mod bot_home;
-mod bot_home_fs;
 mod bot_image;
 pub mod bot_move_commands;
 pub mod bot_private_app;
@@ -50,7 +49,7 @@ pub use lynx_core::bots::{channel, channel_chat, jev_decider, jev_key, turn_note
 pub use lynx_core::chat::conversation_key;
 pub mod core_conversation;
 pub mod mcp_approval_commands;
-pub(crate) mod mcp_client;
+pub(crate) use lynx_core::bots::mcp_client;
 pub mod mcp_commands;
 pub mod mcp_gate;
 pub mod model_catalog;

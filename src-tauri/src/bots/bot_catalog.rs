@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::host_bots;
 use crate::error::{IpcError, IpcErrorKind};
+use crate::process::blocking_task::run_blocking;
 
 use super::bot_connections::{
     BotConnections, GitEventGrant, HookGrants, create_incarnation, read_incarnation,
@@ -327,6 +329,8 @@ struct OfficialLogin {
 }
 
 pub struct BotCatalog {
+    /// The identity each `<bot>@<host>` has on its host, as last asked there.
+    hosted: Mutex<HashMap<String, String>>,
     bots: PathBuf,
     file: PathBuf,
     writes: Mutex<()>,
@@ -342,6 +346,7 @@ impl BotCatalog {
         Self {
             file: bots.with_file_name("bot-catalog-accounts.json"),
             bots,
+            hosted: Mutex::new(HashMap::new()),
             writes: Mutex::new(()),
             flows: Mutex::new(HashMap::new()),
             refresh: tokio::sync::Mutex::new(()),
@@ -354,7 +359,33 @@ impl BotCatalog {
         self.github.get_or_init(GitHubClient::new).clone()
     }
 
+    /// Grants of a host's bot are kept under its name and what its folder there says it is.
+    pub fn remember_host_bot(&self, bot_id: &str, identity: Option<String>) {
+        let mut hosted = self.hosted.lock().unwrap_or_else(PoisonError::into_inner);
+        match identity {
+            Some(identity) => hosted.insert(bot_id.to_owned(), format!("{bot_id}:{identity}")),
+            None => hosted.remove(bot_id),
+        };
+    }
+
+    /// The name of a repository this bot was granted, by the id the screen holds.
+    pub fn repository_name(&self, bot_id: &str, repository_id: &str) -> Result<String, String> {
+        let owner = self.owner(bot_id, false)?;
+        self.view(owner.as_deref())?
+            .accounts
+            .into_iter()
+            .filter(|account| account.assigned)
+            .flat_map(|account| account.grants)
+            .find(|grant| grant.id == repository_id)
+            .map(|grant| grant.label)
+            .ok_or_else(|| "Grant this bot access to that repository first.".to_owned())
+    }
+
     fn owner(&self, bot_id: &str, create: bool) -> Result<Option<String>, String> {
+        if bot_id.contains('@') {
+            let hosted = self.hosted.lock().unwrap_or_else(PoisonError::into_inner);
+            return Ok(hosted.get(bot_id).cloned());
+        }
         let folder = BotFolder::existing(&self.bots, bot_id)
             .map_err(|_| "This bot is no longer available.")?;
         if create {
@@ -1527,6 +1558,7 @@ fn empty_arguments() -> Value {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_catalog(
+    app: tauri::AppHandle,
     window: WebviewWindow,
     catalog: State<'_, Arc<BotCatalog>>,
     connections: State<'_, Arc<BotConnections>>,
@@ -1549,6 +1581,13 @@ pub async fn bots_catalog(
             | CatalogRequest::RevokeRepository { .. }
             | CatalogRequest::Disconnect { .. }
     );
+    if let Some(id) = &bot_id
+        && id.contains('@')
+    {
+        let create = matches!(&request, CatalogRequest::Assign { .. });
+        let (app, known, id) = (app.clone(), Arc::clone(catalog.inner()), id.clone());
+        run_blocking(move || host_bots::identify(&app, &known, &id, create)).await?;
+    }
     let result = catalog
         .handle(bot_id.as_deref(), request)
         .await
@@ -1660,6 +1699,39 @@ mod tests {
         BotFolder::open(&service.bots, "ada").unwrap();
         assert_ne!(previous, service.owner("ada", true).unwrap().unwrap());
         assert_eq!(service.tool_list("ada").unwrap(), r#"{"connections":[]}"#);
+    }
+
+    #[test]
+    fn a_hosts_bot_has_grants_only_for_the_identity_its_host_told() {
+        let (_root, service) = showcase();
+        let id = "ada@host";
+        assert_eq!(service.tool_list(id).unwrap(), r#"{"connections":[]}"#);
+        assert!(service.repository_name(id, "5:42").is_err());
+        service.remember_host_bot(id, Some("first".into()));
+        let owner = service.owner(id, true).unwrap().unwrap();
+        service
+            .change(|s| {
+                s.assignments.push(Assignment {
+                    owner: owner.clone(),
+                    account_id: "test-account".into(),
+                    repository: Some(ScopedRepository {
+                        installation: 5,
+                        repository: 42,
+                        label: "qa/only".into(),
+                        official: None,
+                        can_comment: false,
+                        webhook_generation: "fixture-grant".into(),
+                    }),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let selector = ScopedRepository::selector(5, 42);
+        assert_eq!(service.repository_name(id, &selector).unwrap(), "qa/only");
+        // A bot made again on the host, or the same name on another one, starts with nothing.
+        assert!(!service.tool_list("ada@other").unwrap().contains("qa/only"));
+        service.remember_host_bot(id, Some("second".into()));
+        assert_eq!(service.tool_list(id).unwrap(), r#"{"connections":[]}"#);
     }
 
     #[test]

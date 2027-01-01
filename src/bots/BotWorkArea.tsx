@@ -45,7 +45,7 @@ const TABS = [
   { id: "browser", label: copy.rightPanel.browser.tab, Icon: BrowsersIcon },
 ] as const;
 
-/** A channel and a host's bot have only Work. */
+/** A channel has only Work. */
 const tabsOf = (bot: boolean) => (bot ? TABS : TABS.slice(0, 1));
 
 /** The bot's work area in the top strip: its views, and the button that shows or hides it. */

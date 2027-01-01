@@ -147,10 +147,7 @@ export function BotTopBar({
               {text.projectContext(projectContext)}
             </span>
           )}
-          <BotWorkHeader
-            bot={bot !== null && !isHostBot(bot.id)}
-            needs={needs}
-          />
+          <BotWorkHeader bot={bot !== null} needs={needs} />
         </>
       ) : null}
     </header>
@@ -308,7 +305,7 @@ function BotWorkspaceContent({
         : "";
   const privatePair = usePrivateChat(thread);
   const decisions = useThreadDecisions(thread);
-  // A host's bot has Work beside its conversation, and none of the other views yet.
+  // A host's bot has no approvals of this computer's engine: its questions are the chat's.
   const onHost = bot !== null && isHostBot(bot.id);
   const mcp = useMcpApprovals(bot && threadId && !onHost ? bot.id : null, {
     kind: "thread",
@@ -452,7 +449,7 @@ function BotWorkspaceContent({
       </div>
       {frame.area && available && (
         <BotWorkArea
-          bot={onHost ? null : (bot?.id ?? null)}
+          bot={bot?.id ?? null}
           closing={frame.closing}
           activity={{
             thread,

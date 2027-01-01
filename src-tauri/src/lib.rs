@@ -354,6 +354,10 @@ pub fn run() {
                 )
                 .with_registry_database(browser_database)?,
             );
+            let (hosted_app, hosted_catalog) = (app.handle().clone(), Arc::clone(&bot_catalog));
+            browser_service.set_host_connectors(Box::new(move |host, tool| {
+                bots::bot_tools::host_connector(&hosted_app, &hosted_catalog, host, tool)
+            }));
             browser_service.set_remote_engines(Arc::clone(
                 app.state::<Arc<remote::RemoteState>>().inner(),
             ) as Arc<_>);

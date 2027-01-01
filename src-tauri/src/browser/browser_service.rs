@@ -1038,6 +1038,9 @@ const SELECTED_TEXT: &str = "(function read(view) { let node = view.document.act
     return node.value.slice(node.selectionStart, node.selectionEnd); } \
     return String(view.getSelection()); })(window)";
 
+/// Runs a host bot's read of a connected account.
+pub type HostConnectors = Box<dyn Fn(&str, HostTool) -> Value + Send + Sync>;
+
 pub struct BrowserService {
     lynx_home: PathBuf,
     events: Arc<dyn BrowserEvents>,
@@ -1064,6 +1067,7 @@ pub struct BrowserService {
     remotes: OnceLock<Arc<dyn RemoteEngines>>,
     /// What runs the tools agents on a host call, and where their sessions are named.
     host_tools: OnceLock<(Arc<dyn ToolHandler>, SessionOwners)>,
+    host_connectors: OnceLock<HostConnectors>,
 }
 
 impl BrowserService {
@@ -1108,6 +1112,7 @@ impl BrowserService {
             run: new_run_id(),
             remotes: OnceLock::new(),
             host_tools: OnceLock::new(),
+            host_connectors: OnceLock::new(),
         }
     }
 
@@ -1481,6 +1486,11 @@ impl BrowserService {
         }))
     }
 
+    /// Who answers a host's bot that reads the person's connected accounts.
+    pub fn set_host_connectors(&self, connectors: HostConnectors) {
+        let _ = self.host_connectors.set(connectors);
+    }
+
     pub fn set_host_tools(&self, tools: Arc<dyn ToolHandler>, owners: SessionOwners) {
         let _ = self.host_tools.set((tools, owners));
     }
@@ -1489,6 +1499,12 @@ impl BrowserService {
     fn host_tool(&self, host_id: &str, tool: HostTool) -> Value {
         let refuse =
             |text: &str| json!({ "isError": true, "content": [{ "type": "text", "text": text }] });
+        if lynx_core::bots::connector_tools::handles(&tool.name) {
+            return match self.host_connectors.get() {
+                Some(connectors) => connectors(host_id, tool),
+                None => refuse("Connected accounts are unavailable."),
+            };
+        }
         if !tool.name.starts_with("browser_") {
             return refuse("Only the browser_* tools run on the desktop.");
         }

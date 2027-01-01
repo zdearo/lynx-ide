@@ -1499,7 +1499,9 @@ impl BrowserService {
     fn host_tool(&self, host_id: &str, tool: HostTool) -> Value {
         let refuse =
             |text: &str| json!({ "isError": true, "content": [{ "type": "text", "text": text }] });
-        if lynx_core::bots::connector_tools::handles(&tool.name) {
+        if lynx_core::bots::connector_tools::handles(&tool.name)
+            || tool.name == lynx_core::bots::bot_github_review::TOOL
+        {
             return match self.host_connectors.get() {
                 Some(connectors) => connectors(host_id, tool),
                 None => refuse("Connected accounts are unavailable."),

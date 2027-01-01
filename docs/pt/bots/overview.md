@@ -112,7 +112,7 @@ O bot Lynx deste computador vê os bots de todas as máquinas, cria bots e canai
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-**Files e Connections no host.** A aba **Files** mostra e edita instruções, memória e notas que estão no host. Em **Connections**, os webhooks são recebidos pelo host; as contas conectadas (GitHub, Linear, Sentry) são as deste computador, liberadas bot a bot como as de um bot local. O login não é copiado para o host: quando o bot consulta uma conta, o pedido vem até este computador, então o Lynx precisa estar aberto e conectado à máquina. Publicar um review de PR ainda não está disponível para bots de host.
+**Files e Connections no host.** A aba **Files** mostra e edita instruções, memória e notas que estão no host. Em **Connections**, os webhooks são recebidos pelo host; as contas conectadas (GitHub, Linear, Sentry) são as deste computador, liberadas bot a bot como as de um bot local. O login não é copiado para o host: quando o bot consulta uma conta, o pedido vem até este computador, então o Lynx precisa estar aberto e conectado à máquina. Um review de PR proposto pelo bot aparece num cartão na conversa e só é publicado quando você clica, com a conta deste computador.
 
 Por enquanto um bot no host não tem: aviso com o Lynx fechado. Gatilhos funcionam, menos mudar código (veja [Gatilhos](triggers.md)).
 

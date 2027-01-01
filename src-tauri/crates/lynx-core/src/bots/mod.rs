@@ -13,6 +13,8 @@ pub mod bot_connections;
 pub mod bot_delete_impact;
 pub mod bot_execution_policy;
 pub mod bot_folder;
+#[cfg(feature = "storage")]
+pub mod bot_github_review;
 pub mod bot_home;
 pub mod bot_home_fs;
 pub mod bot_image_file;

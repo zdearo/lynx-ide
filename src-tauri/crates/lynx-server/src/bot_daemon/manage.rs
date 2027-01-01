@@ -10,6 +10,7 @@ use lynx_core::bots::bot_configuration::{self, ConfigurationChange};
 use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
 use lynx_core::bots::bot_delete_impact::delete_impact;
 use lynx_core::bots::bot_folder::{self, Grant};
+use lynx_core::bots::bot_github_review;
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{
@@ -200,20 +201,31 @@ impl Daemon {
             ManageRequest::CommandStop { session } => {
                 serde_json::to_value(self.commands.stop(id, &session).map_err(failure)?)
             }
-            ManageRequest::Decide { ask, approve } => {
-                self.decide(id, &ask, approve).map_err(failure)?;
+            ManageRequest::Decide { ask, approve, note } => {
+                self.decide(id, &ask, approve, note).map_err(failure)?;
                 Ok(Value::Null)
             }
         };
         value.map_err(failure)
     }
 
-    fn decide(&self, bot: &str, id: &str, approve: bool) -> Result<(), String> {
+    fn decide(
+        &self,
+        bot: &str,
+        id: &str,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<(), String> {
         let ask = self
             .asks_of(bot)
             .into_iter()
             .find(|ask| ask.id == id)
             .ok_or("That request is not waiting any more.")?;
+        if ask.github_review.is_some() {
+            let note = note.ok_or("Review that request on the computer that prepared it.")?;
+            self.edit_asks(|asks| asks.retain(|ask| ask.id != id))?;
+            return self.hand_to(&ask.session, &note);
+        }
         if let Some(change) = &ask.configuration {
             let note = if approve {
                 change
@@ -269,6 +281,7 @@ impl Daemon {
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
                 LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
                 bot_configuration::TOOL => self.configure(&key, arguments),
+                bot_github_review::TOOL => self.review_card(&key, arguments),
                 tool if bot_self::handles(tool) => {
                     bot_self::call(&self.bots, &key, tool, arguments)
                 }
@@ -331,6 +344,7 @@ impl Daemon {
             reason: reason.chars().take(1000).collect(),
             items: Vec::new(),
             configuration: None,
+            github_review: None,
         };
         self.edit_asks(|asks| {
             let waiting = asks
@@ -373,6 +387,7 @@ impl Daemon {
             reason: reason.chars().take(1000).collect(),
             items,
             configuration: Some(change),
+            github_review: None,
         };
         self.edit_asks(|asks| {
             let waiting = asks
@@ -383,6 +398,27 @@ impl Daemon {
             }
         })?;
         Ok("Pedi à pessoa: alteração de configuração. Ela aprova no chat, e você retoma a tarefa depois da aprovação.".into())
+    }
+
+    fn review_card(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let review = arguments
+            .get("review")
+            .and_then(|review| serde_json::from_value(review.clone()).ok());
+        let (Some(id), Some(review)) = (arguments["askId"].as_str(), review) else {
+            return Err("O computador da pessoa não preparou esse review.".into());
+        };
+        let ask = HostAsk {
+            id: id.to_owned(),
+            session: session.to_string(),
+            project_id: String::new(),
+            project_name: String::new(),
+            reason: "Publish this comment-only review to GitHub?".into(),
+            items: Vec::new(),
+            configuration: None,
+            github_review: Some(review),
+        };
+        self.edit_asks(|asks| asks.push(ask))?;
+        Ok("Pedi à pessoa: GitHub review. Ela publica pelo cartão no chat.".into())
     }
 
     fn attach_image(&self, session: &str, bot: &str, arguments: &Value) -> Result<String, String> {

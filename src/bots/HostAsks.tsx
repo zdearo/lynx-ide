@@ -13,6 +13,15 @@ import { copy } from "@/ui-copy";
 
 /** The card of a host's request, shaped like the ones of this computer. */
 function requestOf(ask: HostAsk): AccessRequest {
+  if (ask.githubReview)
+    return {
+      kind: "githubReview",
+      items: [],
+      repoId: null,
+      state: "pending",
+      configuration: null,
+      githubReview: ask.githubReview,
+    };
   return {
     kind: ask.configuration ? "configuration" : "project",
     items: ask.configuration ? ask.items : [ask.projectName],

@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_bots::HostBots;
 use super::host_channels;
 use super::host_workers;
 use super::jev_decider::{self, JevTest};
@@ -1627,8 +1628,10 @@ pub async fn bots_deny_access(
         if matches!(kind, RequestKind::Configuration | RequestKind::GithubReview) {
             let session = SessionKey::thread(&id, &thread);
             let note = if kind == RequestKind::GithubReview {
-                "The owner refused to post this review. Do not publish or ask again without a new request."
-            } else { bot_configuration::REFUSED };
+                REVIEW_REFUSED
+            } else {
+                bot_configuration::REFUSED
+            };
             chat.wake(&session, note);
             BotChat::kick(Arc::clone(&chat), session);
         }
@@ -1637,24 +1640,49 @@ pub async fn bots_deny_access(
     .await
 }
 
+const REVIEW_REFUSED: &str =
+    "The owner refused to post this review. Do not publish or ask again without a new request.";
+
 /// What a host's bot asked the person for and they have not decided.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, IpcError> {
-    host_bots::managed(&app, &id, || ManageRequest::Asks)
+    let found: Vec<HostAsk> = host_bots::managed(&app, &id, || ManageRequest::Asks)
         .await
-        .unwrap_or_else(|| Ok(Vec::new()))
+        .unwrap_or_else(|| Ok(Vec::new()))?;
+    // A review is shown as this computer prepared it; one prepared elsewhere is decided there.
+    let store = app.state::<Arc<HostBots>>();
+    Ok(found
+        .into_iter()
+        .filter_map(|mut ask| {
+            if ask.github_review.is_some() {
+                ask.github_review = Some(Box::new(store.review(&id, &ask.id)?));
+            }
+            Some(ask)
+        })
+        .collect())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_host_decide(
     app: AppHandle,
+    catalog: State<'_, Arc<BotCatalog>>,
     id: String,
     ask: String,
     approve: bool,
 ) -> Result<(), IpcError> {
-    let decide = || ManageRequest::Decide { ask, approve };
+    let store = Arc::clone(app.state::<Arc<HostBots>>().inner());
+    let review = store.take_review(&id, &ask).map_err(AppError::TaskFailed)?;
+    let note = match review {
+        Some(review) if approve => Some(match catalog.publish_direct(&id, review).await {
+            Ok(receipt) => format!("GitHub review posted: {}", receipt.url),
+            Err(error) => error,
+        }),
+        Some(_) => Some(REVIEW_REFUSED.to_owned()),
+        None => None,
+    };
+    let decide = || ManageRequest::Decide { ask, approve, note };
     // The host answers with nothing.
     host_bots::managed::<()>(&app, &id, decide)
         .await

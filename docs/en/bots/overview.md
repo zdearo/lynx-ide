@@ -112,7 +112,7 @@ The Lynx bot of this computer sees the bots of every machine, creates bots and c
 
 **Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
 
-**Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. Publishing a PR review is not available to host bots yet.
+**Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. A PR review the bot proposes shows as a card in the conversation and is posted only when you click, with the account on this computer.
 
 For now a bot on a host has no notices while Lynx is closed. Triggers work, except changing code (see [Triggers](triggers.md)).
 

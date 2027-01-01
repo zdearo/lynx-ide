@@ -2204,6 +2204,8 @@ export type HostAsk = {
 	/**  A `bot_configure` proposal instead of a project, with what its card shows. */
 	items?: string[],
 	configuration?: ConfigurationChange | null,
+	/**  A review the desktop prepared; the desktop shows its own copy and is who posts it. */
+	githubReview?: PreparedGitHubReview | null,
 };
 
 /**  The engine of the machine a worktree is on, when that is not this computer. */

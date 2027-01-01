@@ -135,41 +135,52 @@ impl Capture {
                 let prompt = format!("{}\n\n{question}", bot_memory_capture::INSTRUCTIONS);
                 ask_agent_without_tools(dir, agent, model.as_deref(), &prompt).ok()?
             }
-            None => self.ask_claude(dir, &question)?,
+            None => ask_claude(
+                &self.home,
+                self.path.as_deref(),
+                dir,
+                bot_memory_capture::INSTRUCTIONS,
+                &question,
+            )?,
         };
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let notes = bot_memory_capture::parse(&answer);
         bot_memory_capture::apply(dir, &notes, &today);
         Some(said.len())
     }
+}
 
-    fn ask_claude(&self, dir: &Path, question: &str) -> Option<String> {
-        let settings = claude_launch::cli_settings_json(
-            claude_launch::claude_md_excludes(dir, &self.home),
-            None,
-        );
-        let mut command = Command::new(claude_models::executable().ok()?);
-        command
-            .args([
-                "-p",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--no-session-persistence",
-            ])
-            .args(["--setting-sources", "project", "--settings"])
-            .arg(settings.to_string())
-            .arg("--system-prompt")
-            .arg(bot_memory_capture::INSTRUCTIONS)
-            .current_dir(dir)
-            .env_remove("CLAUDECODE");
-        if let Some(path) = &self.path {
-            command.env("PATH", path);
-        }
-        let output = run_bounded(&mut command, question.as_bytes(), TIMEOUT).ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+/// One question to Claude in `dir`, with no tools.
+pub(super) fn ask_claude(
+    home: &Path,
+    path: Option<&str>,
+    dir: &Path,
+    instructions: &str,
+    question: &str,
+) -> Option<String> {
+    let settings =
+        claude_launch::cli_settings_json(claude_launch::claude_md_excludes(dir, home), None);
+    let mut command = Command::new(claude_models::executable().ok()?);
+    command
+        .args([
+            "-p",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ])
+        .args(["--setting-sources", "project", "--settings"])
+        .arg(settings.to_string())
+        .arg("--system-prompt")
+        .arg(instructions)
+        .current_dir(dir)
+        .env_remove("CLAUDECODE");
+    if let Some(path) = path {
+        command.env("PATH", path);
     }
+    let output = run_bounded(&mut command, question.as_bytes(), TIMEOUT).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }

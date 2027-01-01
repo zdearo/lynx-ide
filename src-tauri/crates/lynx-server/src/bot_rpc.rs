@@ -5,6 +5,7 @@ use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
 use lynx_core::bots::bot_move::MoveRequest;
 use lynx_core::bots::bot_skills::SkillPackage;
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::channel::{ChannelSummary, NewChannel};
 use lynx_core::bots::mcp_policy_store::RuleMode;
 use lynx_core::chat::chat_dispatch::PromptText;
 use lynx_core::chat::chat_queue::QueuedMessage;
@@ -115,6 +116,10 @@ pub enum BotRequest {
         tool: String,
         arguments: Value,
     },
+    /// The channels of this host's bots. What is said in one goes by the requests above.
+    Channel {
+        request: ChannelRequest,
+    },
     /// Ends a daemon that has nothing to do, for a newer one to take its place.
     Retire,
 }
@@ -141,6 +146,9 @@ impl BotRequest {
                     ..
                 }
                 | Self::HeldTriggers
+                | Self::Channel {
+                    request: ChannelRequest::List
+                }
                 | Self::Triggers {
                     request: TriggerRequest::List,
                     ..
@@ -156,6 +164,38 @@ impl BotRequest {
                 }
         )
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "what",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChannelRequest {
+    List,
+    Create {
+        channel: NewChannel,
+    },
+    UpdateMembers {
+        id: String,
+        members: Vec<String>,
+    },
+    Delete {
+        id: String,
+    },
+    /// The desktop's Jev key while the person has Jev on, sent ahead of each message.
+    Jev {
+        key: Option<String>,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostChannel {
+    pub channel: ChannelSummary,
+    /// A member waits for an answer of the person.
+    pub waiting: bool,
 }
 
 /// `config` holds the servers' secrets: it crosses SSH only, and this type has no `Debug`.

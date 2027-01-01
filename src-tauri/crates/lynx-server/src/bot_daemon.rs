@@ -2,6 +2,7 @@
 //! connection, so a turn goes on with the desktop away. It runs the same chat loop as the desktop
 //! and keeps what happened in a numbered log the desktop reads from where it stopped.
 
+mod channels;
 mod host_log;
 mod manage;
 mod memory_capture;
@@ -21,10 +22,11 @@ use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_move::{self, BotMoves, MoveRequest};
 use lynx_core::bots::bot_profile::BotTools;
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::channel_turns::channel_of;
 use lynx_core::bots::mcp_policy_store::{self, McpPolicyStore};
 use lynx_core::bots::{bot_folder, bot_memory, bot_profile};
 use lynx_core::chat::chat_dispatch::ChatDispatch;
-use lynx_core::chat::chat_history::ChatHistory;
+use lynx_core::chat::chat_history::{ChatHistory, shown_in};
 use lynx_core::chat::chat_queue::Outgoing;
 use lynx_core::chat::chat_sessions::{ChatChoice, ChatSessions, Opener};
 use lynx_core::chat::conversation_key::SessionKey;
@@ -277,6 +279,7 @@ pub(crate) struct Daemon {
     home: PathBuf,
     /// Held while an event is kept and logged, so a read sees it in both or in neither.
     relay: Mutex<()>,
+    channels: channels::Channels,
     touched: Mutex<Instant>,
 }
 
@@ -308,7 +311,9 @@ impl Daemon {
         let daemon = slot.clone();
         let sessions = Arc::new(ChatSessions::new(dir.to_owned(), move |session, event| {
             if let Some(daemon) = daemon.get().and_then(Weak::upgrade) {
-                if workers::unattended(&daemon, session, &event) {
+                if workers::unattended(&daemon, session, &event)
+                    || daemon.channel_event(session, &event)
+                {
                     return;
                 }
                 let ended = matches!(event, ChatEvent::TurnEnded { .. });
@@ -333,6 +338,7 @@ impl Daemon {
         let capture = Capture::new(home.clone(), path_of_login.clone());
         let triggers = triggers::Triggers::open(dir, bots.clone());
         let user_home = home.clone();
+        let channels = channels::Channels::new(dir, home.clone(), path_of_login.clone());
         sessions.register_profiles(move |session| {
             let key = session.parse::<SessionKey>().ok()?;
             Some(
@@ -362,9 +368,18 @@ impl Daemon {
             dir: dir.to_owned(),
             home: user_home,
             relay: Mutex::default(),
+            channels,
             touched: Mutex::new(Instant::now()),
         });
         let _ = slot.set(Arc::downgrade(&daemon));
+        let weak = Arc::downgrade(&daemon);
+        let _ = daemon
+            .log
+            .channels
+            .set(Box::new(move |session, message| match weak.upgrade() {
+                Some(daemon) => daemon.channel_take(session, message),
+                None => Some(message),
+            }));
         workers::connect(&daemon, &tools, &cut);
         Ok(daemon)
     }
@@ -408,8 +423,10 @@ impl Daemon {
     fn waiting(&self, bot: &str) -> Vec<String> {
         let mut waiting = self.log.waiting(&format!("bot:{bot}:"));
         for ask in self.asks_of(bot) {
-            if !waiting.contains(&ask.session) {
-                waiting.push(ask.session);
+            // A channel member's request waits in its channel.
+            let session = shown_in(&ask.session);
+            if !waiting.contains(&session) {
+                waiting.push(session);
             }
         }
         waiting
@@ -443,6 +460,7 @@ impl Daemon {
     }
 
     fn forget(&self, session: &str) -> Result<(), RpcFailure> {
+        self.drop_member(session);
         self.chat.sessions.close(session);
         self.chat.queue.forget(session);
         workers::forget(self, session)?;
@@ -470,6 +488,11 @@ impl Daemon {
                 || self.triggers.running.load(Ordering::Acquire)
             {
                 return Err(failure("The bot is busy. Stop it before moving it."));
+            }
+            if self.in_a_channel(id)? {
+                return Err(failure(
+                    "Remove the bot from its channels before moving it.",
+                ));
             }
             if self.triggers.rules.has_enabled(id).map_err(failure)? {
                 return Err(failure(
@@ -646,7 +669,7 @@ impl Daemon {
                 Ok(Value::Null)
             }
             BotRequest::History { session, before } => {
-                self.bot_of(&session)?;
+                self.conversation(&session)?;
                 let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut page = self.chat.history.page(&session, before).map_err(failure)?;
                 page.items = workers::without_cards(&page.items).map_err(failure)?;
@@ -676,6 +699,9 @@ impl Daemon {
                 setup,
             } => {
                 workers::keep_setup(self, setup).map_err(failure)?;
+                if let Some(id) = channel_of(&session) {
+                    return self.send_to_channel(id, text, plan);
+                }
                 let bot = self.bot_of(&session)?;
                 if session
                     .parse::<SessionKey>()
@@ -720,9 +746,10 @@ impl Daemon {
                 permission,
                 choice,
             } => {
+                let (target, asked) = self.asked(&session, permission)?;
                 self.chat
                     .sessions
-                    .answer(&session, permission, choice)
+                    .answer(&target, asked, choice)
                     .map_err(failure)?;
                 self.log.answered(&session, permission);
                 Ok(Value::Null)
@@ -732,14 +759,18 @@ impl Daemon {
                 question,
                 answers,
             } => {
+                let (target, asked) = self.asked(&session, question)?;
                 self.chat
                     .sessions
-                    .reply(&session, question, answers)
+                    .reply(&target, asked, answers)
                     .map_err(failure)?;
                 self.log.answered(&session, question);
                 Ok(Value::Null)
             }
             BotRequest::Cancel { session } => {
+                if let Some(id) = channel_of(&session) {
+                    return self.stop_channel(id);
+                }
                 self.chat.sessions.cancel(&session).map_err(failure)?;
                 workers::stop(self, &session)?;
                 Ok(Value::Null)
@@ -753,6 +784,7 @@ impl Daemon {
                 after,
                 Duration::from_millis(u64::from(wait_ms.min(20_000))),
             )),
+            BotRequest::Channel { request } => return self.channel_request(request),
             BotRequest::Move { request } => return self.move_step(request),
             BotRequest::Triggers { id, request } => {
                 self.folder(&id)?;

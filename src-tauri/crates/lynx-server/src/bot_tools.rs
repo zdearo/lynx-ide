@@ -54,7 +54,7 @@ impl ToolTransport for HostCli {
         let Some(session) = self.caller() else {
             return self.0.call(tool, arguments);
         };
-        let Ok(key @ SessionKey::Thread { .. }) = session.parse::<SessionKey>() else {
+        let Ok(key) = session.parse::<SessionKey>() else {
             return self.0.call(tool, arguments);
         };
         if key.is_trigger_thread() {

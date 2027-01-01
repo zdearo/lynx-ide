@@ -558,10 +558,7 @@ impl WorkerHost for Workers {
                     .open(&daemon, &chat)
                     .map_err(|error| error.to_string())
                     .and_then(|host| host.hand_over(&reports.text)),
-                None => daemon
-                    .chat
-                    .submit_report(&session, &reports.text, ChatMode::All)
-                    .map_err(|error| error.to_string()),
+                None => daemon.hand_to(&session, &reports.text),
             };
             match stored {
                 Ok(()) => orchestration.sent(&reports),

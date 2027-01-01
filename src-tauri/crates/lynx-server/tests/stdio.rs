@@ -1095,14 +1095,27 @@ def say(text):
     out({"type": "stream_event", "parent_tool_use_id": None, "session_id": "s1",
          "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
 
-# A trigger's run: no tools, no settings, one question.
+# A trigger's run: one question, with a shell that only runs the CLI and no settings.
 if "--no-session-persistence" in sys.argv and "--system-prompt-file" in sys.argv:
-    safe = (sys.argv[sys.argv.index("--tools") + 1] == ""
+    rule = sys.argv[sys.argv.index("--allowedTools") + 1]
+    safe = (sys.argv[sys.argv.index("--tools") + 1] == "Bash"
+            and rule.startswith("Bash(") and rule.endswith(" --cli *)")
             and sys.argv[sys.argv.index("--setting-sources") + 1] == ""
             and "--strict-mcp-config" in sys.argv
             and not any("bypass" in arg for arg in sys.argv))
     asked = sys.stdin.read()
-    print("NO_UPDATE" if '"pullRequest":9' in asked else "report " + ("safe" if safe else "unsafe"))
+    if '"pullRequest":9' in asked:
+        print("NO_UPDATE")
+        sys.exit()
+    def tool(name, arguments):
+        done = subprocess.run([rule[5:-len(" --cli *)")], "--cli", name, json.dumps(arguments)],
+                              capture_output=True, text=True)
+        return name + " " + str(done.returncode) + ": " + done.stdout + done.stderr
+    print("report " + ("safe" if safe else "unsafe"))
+    print(tool("bot_trigger_read_pull_request", {"page": 1}))
+    print(tool("bot_trigger_publish_review", {"baseSha": "b" * 40, "review": {"body": "ok", "comments": []}}))
+    print(tool("lynx_worker_start", {}))
+    print(tool("bot_request", {"kind": "project", "items": ["x"], "reason": "y"}))
     sys.exit()
 
 # A channel's router: one question about who answers.
@@ -1519,12 +1532,16 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         fs::write(path, text).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string();
+    // Two hosts on one test machine: each needs a webhook port of its own.
+    let free_port = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+            .to_string()
+    };
+    let (port, second_port) = (free_port(), free_port());
     let machine = || {
         let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let home = guard.1.path().to_owned();
@@ -1533,13 +1550,19 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         // Only `ana` writes to the repository.
         executable(
             &home.join("bin/gh"),
-            "#!/bin/sh\ncase \"$2\" in */ana/permission) echo write;; *) echo read;; esac\n",
+            &format!(
+                "#!/bin/sh\ncase \"$2\" in */ana/permission) echo write;; */permission) echo read;; \
+                 */files*) echo '[{{\"filename\":\"a.rs\",\"patch\":\"+changed line\"}}]';; \
+                 *) echo '{{\"state\":\"open\",\"title\":\"A change\",\"base\":{{\"sha\":\"{base}\",\"repo\":{{\"id\":42}}}},\"head\":{{\"sha\":\"{head}\"}}}}';; esac\n",
+                base = "b".repeat(40),
+                head = "a".repeat(40),
+            ),
         );
         fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
         guard
     };
-    let connect = |guard: &RetireBots| {
-        let port = port.clone();
+    let connect = |guard: &RetireBots, port: &str| {
+        let port = port.to_owned();
         let mut server =
             Server::start_configured(guard.0.path(), Some(guard.1.path()), |command| {
                 command
@@ -1550,7 +1573,7 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         server
     };
     let first = machine();
-    let mut server = connect(&first);
+    let mut server = connect(&first, &port);
     let made: BotSummary = server.rpc(bot(BotRequest::Create {
         bot: NewBot {
             name: "Bia".into(),
@@ -1628,7 +1651,7 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
     deliver(&url, &secret, "d2", 2, "eve", 42);
     deliver(&url, &secret, "d3", 3, "ana", 77);
     deliver(&url, &secret, "d4", 9, "ana", 42);
-    let mut server = connect(&first);
+    let mut server = connect(&first, &port);
     let runs = |server: &mut Server| -> Vec<Value> {
         triggers(server, TriggerRequest::List)["runs"]
             .as_array()
@@ -1660,11 +1683,13 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         session: report.clone(),
         before: None,
     }));
-    assert!(
-        page.page.items.contains("report safe"),
-        "{}",
-        page.page.items
-    );
+    let items = &page.page.items;
+    assert!(items.contains("report safe"), "{items}");
+    // The run reads its pull request; publishing was not allowed, and nothing else answers it.
+    assert!(items.contains("+changed line"), "{items}");
+    assert!(items.contains("was not authorized"), "{items}");
+    assert!(items.contains("lynx_worker_start 1"), "{items}");
+    assert!(items.contains("bot_request 1"), "{items}");
     // Nobody takes that conversation on with the bot's full permissions.
     let go_on = server.answered(
         uuid::Uuid::new_v4(),
@@ -1687,30 +1712,27 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         },
     );
 
-    // Moving: refused while a trigger is on, then carried to a second host without the webhook.
+    // A default project is only one the bot was given.
+    let default = |server: &mut Server, project: &str| {
+        let request = ManageRequest::SetDefaultProject {
+            project: Some(project.to_owned()),
+        };
+        server.answered(
+            uuid::Uuid::new_v4(),
+            bot(BotRequest::Manage {
+                id: id.clone(),
+                request,
+            }),
+        )
+    };
+    assert!(default(&mut server, "not-given").is_err());
+
+    // Moving: the trigger goes along, off and with an address of the new host.
     let step = |server: &mut Server, request: MoveRequest| -> Result<Value, String> {
         server.answered(uuid::Uuid::new_v4(), bot(BotRequest::Move { request }))
     };
     let second = machine();
-    let mut other = connect(&second);
-    let refused = transfer(
-        &mut |request| step(&mut server, request),
-        &mut |request| step(&mut other, request),
-        &id,
-        "second",
-    );
-    assert!(refused.unwrap_err().contains("triggers"));
-    let rule = triggers(&mut server, TriggerRequest::List)["triggers"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    triggers(
-        &mut server,
-        TriggerRequest::Enable {
-            id: rule,
-            enabled: false,
-        },
-    );
+    let mut other = connect(&second, &second_port);
     let moved = transfer(
         &mut |request| step(&mut server, request),
         &mut |request| step(&mut other, request),
@@ -1722,6 +1744,9 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
     let arrived: Vec<HostBot> = other.rpc(bot(BotRequest::List));
     assert!(left.is_empty());
     assert_eq!(arrived.len(), 1);
+    let carried = triggers(&mut other, TriggerRequest::List);
+    assert_eq!(carried["triggers"][0]["config"]["name"], "Review");
+    assert_eq!(carried["triggers"][0]["enabled"], false);
 }
 
 #[test]

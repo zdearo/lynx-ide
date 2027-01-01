@@ -497,16 +497,6 @@ impl Daemon {
             {
                 return Err(failure("The bot is busy. Stop it before moving it."));
             }
-            if self.in_a_channel(id)? {
-                return Err(failure(
-                    "Remove the bot from its channels before moving it.",
-                ));
-            }
-            if self.triggers.rules.has_enabled(id).map_err(failure)? {
-                return Err(failure(
-                    "Turn the bot's triggers off before moving it: they do not travel.",
-                ));
-            }
         }
         let leaving = match &request {
             MoveRequest::Pack { id, .. } | MoveRequest::Archive { id, .. } => Some(id.clone()),
@@ -525,6 +515,7 @@ impl Daemon {
         BotMoves {
             bots: &self.bots,
             database: self.chat.history.database(),
+            triggers: Some(&self.triggers.rules),
         }
         .handle(request)
         .map_err(failure)

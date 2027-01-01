@@ -531,7 +531,7 @@ function BotDetails({
       </Dialog>
 
       <BotMemorySection botId={detail.id} />
-      {detail.provider === "claude" && !builtin && (
+      {!builtin && (
         <BotMoveSection
           botId={detail.id}
           name={detail.name}
@@ -549,9 +549,7 @@ function BotDetails({
         </div>
       )}
       <BotSkillsSection botId={detail.id} />
-      {hostLabel === null && (
-        <BotDefaultProject key={detail.id} botId={detail.id} />
-      )}
+      <BotDefaultProject key={detail.id} botId={detail.id} />
       {/* A host's bot is let into projects one at a time, whatever answers it. */}
       {hostLabel !== null && <BotAccess botId={detail.id} />}
       <BotMcpSection botId={detail.id} />

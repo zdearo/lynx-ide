@@ -110,11 +110,11 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Files e Connections no host.** A aba **Files** mostra e edita instruções, memória e notas que estão no host. Em **Connections**, os webhooks são recebidos pelo host; as contas conectadas (GitHub, Linear, Sentry) são as deste computador, liberadas bot a bot como as de um bot local. O login não é copiado para o host: quando o bot consulta uma conta, o pedido vem até este computador, então o Lynx precisa estar aberto e conectado à máquina. Publicar um review de PR ainda não está disponível para bots de host.
 
-Por enquanto um bot no host não tem: aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+Por enquanto um bot no host não tem: aviso com o Lynx fechado. Gatilhos funcionam, menos mudar código (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 
-Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), chaves, acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
+Nas configurações do bot, **Where it lives** move o bot de qualquer motor entre este computador e um host, ou entre hosts. O bot precisa estar parado e fora de canais com outros bots. Vão a pasta, a memória, as conversas, os servidores MCP (com os segredos, só pelo SSH) e as regras de aprovação deles, os canais em que ele está sozinho e os gatilhos. Os gatilhos chegam desligados e com endereço de webhook novo: aponte o remetente para ele antes de ligar; um gatilho de eventos do GitHub que vem para este computador precisa ser configurado de novo. A origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: chaves, acessos a projetos, comandos aprovados e conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
 
 ## Canais
 

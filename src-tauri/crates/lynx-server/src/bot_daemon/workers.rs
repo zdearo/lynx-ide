@@ -762,9 +762,19 @@ impl ToolHandler for Router {
             return self.project_tool(&daemon, &chat, session, tool, arguments);
         }
         let key = match session.parse::<SessionKey>() {
-            // A run that read outside content reaches no tool: nothing that starts a free worker.
-            Ok(key) if !key.is_trigger_thread() => key,
-            _ => return answer("This session has no tools.".to_owned(), true),
+            // A run that read outside content reaches only its own tools: no free worker.
+            Ok(key) if key.is_trigger_thread() => {
+                let done = match self.daemon.upgrade() {
+                    Some(daemon) => daemon.trigger_tool(session, tool, arguments),
+                    None => Err("The host is closing.".to_owned()),
+                };
+                return match done {
+                    Ok(text) => answer(text, false),
+                    Err(error) => answer(error, true),
+                };
+            }
+            Ok(key) => key,
+            Err(_) => return answer("This session has no tools.".to_owned(), true),
         };
         if tool.starts_with(tools::PREFIX) {
             return tools::call(&self.orchestration, session, tool, &arguments);

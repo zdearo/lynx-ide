@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::{bot_access::RegisteredRepos, worktree_command};
+use std::path::Path;
+
+use super::worktree_command;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,41 +29,30 @@ pub struct CheckResult {
     pub stderr: String,
 }
 
-/// The caller verifies the signed event, repository identity and current owner authorization.
-/// Never construct a profile from the event. Check output is local evidence, not a reply template:
-/// tracked source and test logs may contain private data.
+/// The caller verifies the signed event, repository identity and current owner authorization, and
+/// resolves `checkout` from the machine's own registry. Never construct a profile from the event.
+/// Check output is local evidence, not a reply template: tracked source and test logs may contain
+/// private data.
 pub fn run(
-    repos: &dyn RegisteredRepos,
+    checkout: &Path,
     profile: &CheckProfile,
     expected_sha: &str,
 ) -> Result<CheckResult, String> {
-    if !is_full_oid(expected_sha.as_bytes()) {
-        return Err("An exact full commit SHA is required for trigger checks.".into());
-    }
-    worktree_command::validate_argv(&profile.argv)?;
-    if !repos
-        .repos()
-        .iter()
-        .any(|repo| repo.id == profile.project_id)
-    {
-        return Err("The check profile's project is not registered.".into());
-    }
-    let worktrees = repos.project_worktrees(&profile.project_id)?;
-    let registered =
-        super::bot_access::target_worktree(&worktrees, Some(&profile.worktree), Some("local"))?;
-    if registered.destination.is_some() {
-        return Err("Trigger checks require a registered local checkout.".into());
-    }
+    validate(profile, expected_sha)?;
     // No unisolated path on any OS, even if a profile had previously worked there.
     worktree_command::inspect()?;
     #[cfg(not(target_os = "linux"))]
     return Err("Trigger checks are unavailable without Linux isolation.".into());
     #[cfg(target_os = "linux")]
-    linux::run(
-        std::path::Path::new(&registered.path),
-        profile,
-        expected_sha,
-    )
+    linux::run(checkout, profile, expected_sha)
+}
+
+/// What can be refused before the checkout is looked up.
+pub fn validate(profile: &CheckProfile, expected_sha: &str) -> Result<(), String> {
+    if !is_full_oid(expected_sha.as_bytes()) {
+        return Err("An exact full commit SHA is required for trigger checks.".into());
+    }
+    worktree_command::validate_argv(&profile.argv)
 }
 
 fn is_full_oid(value: &[u8]) -> bool {
@@ -402,10 +393,6 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::bots::bot_access::RepoRef;
-        use crate::workspace::workspace_models::{WorktreeDestination, WorktreeInfo};
-
-        const REPO_ID: &str = "owner-project-registry-id";
 
         fn run_git(root: &Path, argv: &[&str]) -> String {
             let output = git(root)
@@ -463,39 +450,9 @@ mod linux {
             (root, checkout.canonicalize().unwrap(), sha)
         }
 
-        struct Registry(Vec<WorktreeInfo>);
-        impl RegisteredRepos for Registry {
-            fn repos(&self) -> Vec<RepoRef> {
-                vec![RepoRef {
-                    id: REPO_ID.into(),
-                    name: "Owner project".into(),
-                }]
-            }
-            fn folders_of(&self, _: &str) -> Vec<PathBuf> {
-                vec![]
-            }
-            fn project_worktrees(&self, _: &str) -> Result<Vec<WorktreeInfo>, String> {
-                Ok(self.0.clone())
-            }
-        }
-
-        fn registered(path: &Path) -> WorktreeInfo {
-            WorktreeInfo {
-                path: path.to_str().unwrap().into(),
-                name: "source".into(),
-                branch: None,
-                head: None,
-                base_ref: None,
-                is_main: true,
-                locked: false,
-                prunable: false,
-                destination: None,
-            }
-        }
-
         fn profile(path: &Path) -> CheckProfile {
             CheckProfile {
-                project_id: REPO_ID.into(),
+                project_id: "owner-project".into(),
                 worktree: path.to_str().unwrap().into(),
                 argv: vec!["/bin/sh".into(), "./checks/run.sh".into()],
             }
@@ -562,46 +519,6 @@ mod linux {
         }
 
         #[test]
-        fn profile_cannot_use_unregistered_or_remote_checkouts_or_symbolic_revisions() {
-            let (temp, source, sha) = fixture();
-            let valid = profile(&source);
-            let registry = Registry(vec![registered(&source)]);
-            assert!(
-                super::super::run(&registry, &valid, "HEAD")
-                    .unwrap_err()
-                    .contains("full commit SHA")
-            );
-            let wrong_project = CheckProfile {
-                project_id: "another project".into(),
-                ..valid.clone()
-            };
-            assert!(
-                super::super::run(&registry, &wrong_project, &sha)
-                    .unwrap_err()
-                    .contains("not registered")
-            );
-            let wrong_path = profile(temp.path());
-            assert!(
-                super::super::run(&registry, &wrong_path, &sha)
-                    .unwrap_err()
-                    .contains("exactly one registered checkout")
-            );
-            let remote = Registry(vec![WorktreeInfo {
-                destination: Some(WorktreeDestination {
-                    host_id: "ssh-west".into(),
-                    label: "Remote".into(),
-                    path: "/srv/project".into(),
-                }),
-                ..registered(&source)
-            }]);
-            assert!(
-                super::super::run(&remote, &valid, &sha)
-                    .unwrap_err()
-                    .contains("exactly one registered checkout")
-            );
-        }
-
-        #[test]
         fn only_plain_bounded_regular_tracked_files_are_materialized() {
             let oid = "1".repeat(40);
             let malformed = [
@@ -634,8 +551,12 @@ mod linux {
         fn actual_runner_uses_private_home_or_refuses_without_fallback() {
             let (_temp, source, sha) = fixture();
             let profile = profile(&source);
-            let registry = Registry(vec![registered(&source)]);
-            let result = super::super::run(&registry, &profile, &sha);
+            assert!(
+                super::super::run(&source, &profile, "HEAD")
+                    .unwrap_err()
+                    .contains("full commit SHA")
+            );
+            let result = super::super::run(&source, &profile, &sha);
             match worktree_command::inspect() {
                 Ok(()) => {
                     let result = result.unwrap();

@@ -612,6 +612,31 @@ fn unquote(value: &str) -> &str {
         .unwrap_or(value)
 }
 
+/// The skills installed in a bot's folder, for the trigger instructions that link them.
+#[cfg(feature = "storage")]
+pub struct FolderSkills;
+
+#[cfg(feature = "storage")]
+impl super::bot_triggers::Skills for FolderSkills {
+    fn names(&self, bot_dir: &Path) -> Vec<String> {
+        list(bot_dir).into_iter().map(|skill| skill.name).collect()
+    }
+
+    fn markdown(
+        &self,
+        bot_dir: &Path,
+        name: &str,
+    ) -> Result<String, super::trigger_refusal::Refused> {
+        inspect(bot_dir, name)
+            .map(|skill| skill.markdown)
+            .map_err(|_| {
+                super::trigger_refusal::Refused(
+                    "Every referenced skill must be enabled on this bot.",
+                )
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

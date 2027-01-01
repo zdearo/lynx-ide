@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { commands } from "@/bindings";
+import { commands, type Grant } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
+import { isHostBot } from "@/bots/bots-store";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,6 +31,9 @@ const text = copy.bots.projectContext;
 /** This is a routing preference, not the separate project-access grant. */
 export function BotDefaultProject({ botId }: { botId: string }) {
   const repos = useWorkspaceStore((state) => state.repos);
+  const onHost = isHostBot(botId);
+  // A host's bot can default only to a project of its host that it was given.
+  const [grants, setGrants] = useState<Grant[]>([]);
   const [saved, setSaved] = useState<string | null | undefined>();
   const [draft, setDraft] = useState(NONE);
   const [open, setOpen] = useState(false);
@@ -51,6 +55,18 @@ export function BotDefaultProject({ botId }: { botId: string }) {
       request.current += 1;
     };
   }, [botId]);
+
+  useEffect(() => {
+    if (!onHost) return;
+    let live = true;
+    void unwrap(commands.botsGrants(botId)).then(
+      (found) => live && setGrants(found),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [botId, onHost, open]);
 
   async function show() {
     setProblem(undefined);
@@ -88,7 +104,9 @@ export function BotDefaultProject({ botId }: { botId: string }) {
     }
   }
 
-  const eligible = repos.filter((repo) => !repo.missing);
+  const eligible: Grant[] = onHost
+    ? grants
+    : repos.filter((repo) => !repo.missing);
   const eligibleDraft = eligible.some((repo) => repo.id === draft);
   const summary = saved
     ? (eligible.find((repo) => repo.id === saved)?.name ?? text.unavailable)

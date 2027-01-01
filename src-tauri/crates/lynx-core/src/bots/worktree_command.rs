@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Output;
 
-pub use lynx_core::orchestration::validate_argv;
+pub use crate::orchestration::validate_argv;
 
 #[cfg(not(target_os = "linux"))]
 pub fn inspect() -> Result<(), String> {

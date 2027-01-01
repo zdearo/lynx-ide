@@ -965,7 +965,7 @@ export const botsCopy = {
     },
     details: {
       hostHint: (host: string) =>
-        `Lives on ${host}. It answers with that machine's Claude Code and keeps working with Lynx closed.`,
+        `Lives on ${host}. It answers with that machine's own agents and keeps working with Lynx closed.`,
       move: {
         title: "Lives on",
         here: "This computer",
@@ -973,7 +973,7 @@ export const botsCopy = {
         cancel: "Cancel move",
         confirmTitle: (name: string, place: string) =>
           `Move ${name} to ${place}?`,
-        body: "Its folder, memory and conversations go along. MCP servers, webhooks and triggers do not: set them up again there. A copy stays here, set aside.",
+        body: "Its folder, memory, conversations, MCP servers, own channels and triggers go along. Triggers arrive off with a new webhook address; a GitHub events trigger coming to this computer is set up again. Keys and project access do not move. A copy stays here, set aside.",
         unfinished: "A move did not finish. The bot is paused until it does.",
         failed: "Could not move the bot",
       },

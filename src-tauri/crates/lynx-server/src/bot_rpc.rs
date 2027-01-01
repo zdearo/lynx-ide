@@ -166,6 +166,7 @@ impl BotRequest {
                         | ManageRequest::McpProbe { .. }
                         | ManageRequest::Identity { create: false }
                         | ManageRequest::Grants
+                        | ManageRequest::DefaultProject
                         | ManageRequest::Asks
                         | ManageRequest::Secrets
                         | ManageRequest::Commands,
@@ -284,6 +285,11 @@ pub enum ManageRequest {
         create: bool,
     },
     Grants,
+    DefaultProject,
+    /// One of the projects the bot was given, or none.
+    SetDefaultProject {
+        project: Option<String>,
+    },
     Revoke {
         project: String,
     },

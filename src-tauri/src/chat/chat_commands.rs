@@ -167,6 +167,7 @@ impl ChatHost for AppChatHost {
     }
 
     fn worker_started(&self, started: WorkerStarted) {
+        host_workers::anchor(&self.0, &started.parent, &started.session);
         if let Err(error) = ChatWorkerStarted(started).emit(&self.0) {
             log::error!("could not show a worker: {error}");
         }

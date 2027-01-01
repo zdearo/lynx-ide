@@ -98,6 +98,15 @@ struct State {
     done: Vec<Done>,
     outbox: Vec<Post>,
     held: Vec<Held>,
+    cards: Vec<Card>,
+}
+
+/// Where a worker of this computer began in its host conversation: the start, by the host's clock,
+/// of the turn that was its latest then.
+#[derive(Clone, Serialize, Deserialize)]
+struct Card {
+    session: String,
+    at: i64,
 }
 
 pub struct HostBridge {
@@ -134,6 +143,27 @@ impl HostBridge {
         });
         room.then_some(())
             .ok_or_else(|| "Há mensagens demais esperando esse computador voltar.".to_owned())
+    }
+
+    /// Where the card of the worker `session` goes; the first time it was taken up stays.
+    pub fn card(&self, session: &str) -> Option<i64> {
+        let state = self.state();
+        let card = state.cards.iter().find(|card| card.session == session);
+        card.map(|card| card.at)
+    }
+
+    pub fn keep_card(&self, session: &str, at: i64) {
+        if self.card(session).is_some() {
+            return;
+        }
+        self.edit(|state| {
+            state.cards.push(Card {
+                session: session.to_owned(),
+                at,
+            });
+            let extra = state.cards.len().saturating_sub(KEPT);
+            state.cards.drain(..extra);
+        });
     }
 
     /// Holds a request for `host` that waits in the conversation `shown`.

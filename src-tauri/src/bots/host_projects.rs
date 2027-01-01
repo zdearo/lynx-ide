@@ -165,8 +165,16 @@ pub trait Desktop {
     /// Its checkouts, the main one first.
     fn folders(&self, id: &str) -> Vec<PathBuf>;
     fn asked(&self, bot: &str);
-    /// Starts a worker for `caller`, which hears its report.
-    fn start_task(&self, caller: &SessionKey, task: Task) -> Result<(), String>;
+    /// Starts a worker for `caller`, which hears its report, and gives the worker's member id.
+    fn start_task(&self, caller: &SessionKey, task: Task) -> Result<String, String>;
+    /// Reads, asks or stops a worker of `caller`. None when the answer comes later.
+    fn worker(
+        &self,
+        caller: &SessionKey,
+        action: &str,
+        member: &str,
+        text: &str,
+    ) -> Result<Option<String>, String>;
     fn show_image(&self, caller: &SessionKey, name: &str, data: String);
     fn start_command(
         &self,
@@ -247,11 +255,17 @@ fn run(
                 agent: field("agent").map(str::to_owned),
                 new_worktree: field("worktree") == Some("new"),
             };
-            desk.start_task(caller, task)?;
+            let member = desk.start_task(caller, task)?;
             Ok(Some(format!(
-                "Um worker começou em {name}. O relatório chega nesta conversa."
+                "Um worker começou em {name}, memberId {member}. O relatório chega nesta conversa; para ler, perguntar ou parar use bot_desktop_worker."
             )))
         }
+        "worker" => desk.worker(
+            caller,
+            field("action").ok_or("falta a ação.")?,
+            field("memberId").ok_or("falta o memberId.")?,
+            field("text").unwrap_or_default(),
+        ),
         "image" => {
             let path = field("path").ok_or("falta o caminho.")?;
             let (file, bytes) = bot_image_file::read(
@@ -311,11 +325,23 @@ mod tests {
         fn asked(&self, bot: &str) {
             self.done.borrow_mut().push(format!("asked {bot}"));
         }
-        fn start_task(&self, caller: &SessionKey, task: Task) -> Result<(), String> {
+        fn start_task(&self, caller: &SessionKey, task: Task) -> Result<String, String> {
             self.done
                 .borrow_mut()
                 .push(format!("task {caller} {}", task.project));
-            Ok(())
+            Ok("m1".to_owned())
+        }
+        fn worker(
+            &self,
+            caller: &SessionKey,
+            action: &str,
+            member: &str,
+            _text: &str,
+        ) -> Result<Option<String>, String> {
+            self.done
+                .borrow_mut()
+                .push(format!("{action} {member} {caller}"));
+            Ok(None)
         }
         fn show_image(&self, _caller: &SessionKey, name: &str, _data: String) {
             self.done.borrow_mut().push(format!("image {name}"));
@@ -397,6 +423,8 @@ mod tests {
                 .expect("started")
                 .contains("worker")
         );
+        let read = json!({ "projectId": "site", "memberId": "m1", "action": "read" });
+        assert!(say("worker", read.clone()).is_none());
         assert!(say("command", command).expect("started").contains("c1"));
         assert!(say("image", json!({ "projectId": "site", "path": "a.png" })).is_none());
         for path in ["../secret.png", "/etc/passwd"] {
@@ -414,6 +442,7 @@ mod tests {
                 "asked ada@h",
                 "asked ada@h",
                 "task bot:ada@h:main site",
+                "read m1 bot:ada@h:main",
                 "run ls",
                 "image a.png"
             ]
@@ -421,5 +450,6 @@ mod tests {
 
         grants.revoke("ada@h", "site").expect("saved");
         assert!(say("task", task).expect("refused").contains("recusou"));
+        assert!(say("worker", read).expect("refused").contains("recusou"));
     }
 }

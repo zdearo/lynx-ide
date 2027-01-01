@@ -2242,6 +2242,10 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
             "bot_start_command",
             serde_json::json!({ "projectId": "r1", "command": "ls" }),
         ),
+        (
+            "bot_desktop_worker",
+            serde_json::json!({ "projectId": "r1", "memberId": "m1", "action": "read" }),
+        ),
     ] {
         let said: Value = server.rpc(bot(BotRequest::Tool {
             session: "bot:bia:main".into(),
@@ -2252,7 +2256,7 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
     }
     let items = taken(&mut server);
     let kinds: Vec<&str> = items.iter().map(|item| item.kind.as_str()).collect();
-    assert_eq!(kinds, ["access", "task", "command"]);
+    assert_eq!(kinds, ["access", "task", "command", "worker"]);
     assert!(items.iter().all(|item| item.payload["projectId"] == "r1"));
     for item in items {
         ask(

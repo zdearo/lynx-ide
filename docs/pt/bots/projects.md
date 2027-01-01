@@ -33,7 +33,7 @@ O Lynx confere o registro e a autorização antes de montar o Team. Não adivinh
 
 Um bot que mora num host SSH vê em `bot_list_workspaces` os projetos deste computador (`computer: "desktop"`) e pede cada um com `bot_request`. O pedido aparece no chat e no Inbox com um aviso: **aprovar equivale a deixar a máquina do bot executar comandos neste computador, como você**. A liberação vale para um bot de um host em um projeto, fica guardada só neste computador e é retirada em **Bot → Configuration → Projects**.
 
-Com ela, o bot delega uma tarefa a um worker local (que roda num terminal do worktree, sem parar para pedir permissão) e recebe o relatório, anexa um PNG do projeto no chat e deixa comandos rodando no projeto. Retirar o acesso encerra os workers dele ali e para todos os comandos que ele deixou neste computador. Com o computador desligado, o pedido espera no host e é feito depois.
+Com ela, o bot delega uma tarefa a um worker local (que aparece na conversa e em **Work** como o de um bot local, sem parar para pedir permissão), lê, responde e para esse worker e recebe o relatório, anexa um PNG do projeto no chat e deixa comandos rodando no projeto. Retirar o acesso encerra os workers dele ali e para todos os comandos que ele deixou neste computador. Com o computador desligado, o pedido espera no host e é feito depois. O bot vê o nome de todos os projetos com checkout neste computador, para saber qual pedir; nenhum caminho é enviado.
 
 ## Acompanhar
 

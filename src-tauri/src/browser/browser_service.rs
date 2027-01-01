@@ -1518,8 +1518,14 @@ impl BrowserService {
         let (Some(owner), Some((tools, owners))) = (owner, self.host_tools.get()) else {
             return refuse("Open this worktree in Lynx on your computer to use its browser.");
         };
-        // The host names its sessions; the prefix keeps one from passing as a local one.
-        let session = format!("host:{host_id}:{}", tool.session);
+        let session = match (&owner, tool.session.parse::<SessionKey>()) {
+            // A host's bot takes its thread's tab route, pause included; `@<host>` is never local.
+            (PageOwner::Bot { id }, Ok(SessionKey::Thread { thread, .. })) => {
+                SessionKey::thread(id, &thread).to_string()
+            }
+            // The host names its sessions; the prefix keeps one from passing as a local one.
+            _ => format!("host:{host_id}:{}", tool.session),
+        };
         owners.set(&session, owner);
         tools.call(&session, &tool.agent, &tool.name, tool.arguments)
     }

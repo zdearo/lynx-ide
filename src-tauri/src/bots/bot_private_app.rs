@@ -25,6 +25,36 @@ use crate::persistence::ChatPart;
 pub struct AppPrivate(pub AppHandle);
 
 impl AppPrivate {
+    /// Queues `text` in the pair's conversation, for `to` to answer.
+    pub fn queue(
+        &self,
+        pair: &str,
+        to: &str,
+        origin: &SessionKey,
+        text: &str,
+    ) -> Result<(), String> {
+        let (dir, _) = self
+            .0
+            .state::<Arc<ChannelChat>>()
+            .folder(pair)
+            .map_err(|error| error.to_string())?;
+        let Prompt { text, images } = Prompt::from(text.to_owned());
+        let message = Outgoing {
+            worktree: dir.display().to_string(),
+            agent: ChatAgent::Claude,
+            choice: ChatChoice {
+                mode: Some(ChatMode::All),
+                ..ChatChoice::default()
+            },
+            text,
+            images,
+            to: Some(to.to_owned()),
+            origin: Some(origin.to_string()),
+        };
+        chat_commands::enqueue(&self.0, &channel_turns::conversation_of(pair), &message)
+            .map_err(|error| error.to_string())
+    }
+
     fn keep_mark(&self, owner: &SessionKey, peer: &str, sent: bool) -> Result<(), String> {
         let app = &self.0;
         let text = |error: &dyn std::fmt::Display| error.to_string();
@@ -104,26 +134,10 @@ impl PrivateHost for AppPrivate {
     }
 
     fn post(&self, pair: &str, to: &str, origin: &SessionKey, text: &str) -> Result<(), String> {
-        let (dir, _) = self
-            .0
-            .state::<Arc<ChannelChat>>()
-            .folder(pair)
-            .map_err(|error| error.to_string())?;
-        let Prompt { text, images } = Prompt::from(text.to_owned());
-        let message = Outgoing {
-            worktree: dir.display().to_string(),
-            agent: ChatAgent::Claude,
-            choice: ChatChoice {
-                mode: Some(ChatMode::All),
-                ..ChatChoice::default()
-            },
-            text,
-            images,
-            to: Some(to.to_owned()),
-            origin: Some(origin.to_string()),
-        };
-        chat_commands::enqueue(&self.0, &channel_turns::conversation_of(pair), &message)
-            .map_err(|error| error.to_string())
+        if host_bridge::hold(&self.0, pair, to, origin, text)? {
+            return Ok(());
+        }
+        self.queue(pair, to, origin, text)
     }
 
     fn deliver(&self, origin: &SessionKey, note: &str) {

@@ -1,18 +1,23 @@
 //! The workers of a host's bot, drawn as this computer's are: on screen their conversation is
 //! `worker-<id>@<host>` and the one that started them `bot:<bot>@<host>:<thread>`.
 
+use lynx_core::chat::ChatMode;
 use lynx_core::chat::worker_runs::{self, WorkerStarted};
 use lynx_core::orchestration::bot_work::BotWorkItem;
 use lynx_server::bot_rpc::{BotRequest, HostEvent, HostHistory, HostUpdate};
 use serde_json::Value;
-use tauri::AppHandle;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use super::bots_events::RemoteChatWorkers;
 use super::host_bots::{call, route, shown};
+use crate::chat::chat_history::ChatHistory;
 use crate::chat::worker_runs::ChatWorkerStarted;
 use crate::error::AppError;
+use crate::persistence::DatabaseError;
 use crate::team::team_events::TeamChanged;
+use lynx_core::storage::NewChatMessage;
 
 /// The cards of a page name the workers as the screen does.
 fn cards(host: &str, items: &str) -> Result<String, serde_json::Error> {
@@ -44,11 +49,56 @@ pub fn show(app: &AppHandle, host: &str, history: &mut HostHistory) -> Result<()
 }
 
 pub fn started(app: &AppHandle, host: &str, mut started: WorkerStarted) {
-    started.parent = shown(host, &started.parent);
     started.session = shown(host, &started.session);
+    let member = started
+        .parent
+        .strip_prefix("bot:")
+        .and_then(|rest| rest.split_once(":ch-desk."));
+    if let Some((bot, channel)) = member {
+        // A channel kept here: its history keeps the card, as it does a local member's.
+        started.parent = format!("bot:{bot}@{host}:ch-{channel}");
+        if let Err(error) = keep(&app.state::<Arc<ChatHistory>>(), &started) {
+            log::error!("could not keep a worker's card: {error}");
+        }
+    } else {
+        started.parent = shown(host, &started.parent);
+    }
     if let Err(error) = ChatWorkerStarted(started).emit(app) {
         log::error!("could not show a worker: {error}");
     }
+}
+
+pub(super) fn keep(history: &ChatHistory, started: &WorkerStarted) -> Result<(), DatabaseError> {
+    if history.contains(&started.session) {
+        return Ok(());
+    }
+    history.sent(&NewChatMessage {
+        chat: &started.session,
+        worktree: &started.worktree,
+        agent: &started.agent,
+        model: started.model.as_deref(),
+        effort: None,
+        mode: Some(ChatMode::All),
+        text: &started.text,
+        images: &[],
+        at: started.at as i64,
+    })?;
+    history.worker_started(
+        &started.parent,
+        &started.session,
+        &started.member,
+        &started.role,
+    )
+}
+
+/// The host's history of a conversation has no card for the workers its bot has on this computer.
+/// shortcut: they come after the newest page, not where they began.
+pub fn with_local(items: &str, workers: Vec<String>) -> Result<String, serde_json::Error> {
+    let mut items: Vec<Value> = serde_json::from_str(items)?;
+    for session in workers.into_iter().filter(|id| !id.contains('@')) {
+        items.push(serde_json::json!({ "kind": "worker", "session": session }));
+    }
+    serde_json::to_string(&items)
 }
 
 /// Whether these events may have changed a bot's Work view. Streaming text does not.

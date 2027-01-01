@@ -18,9 +18,10 @@ use crate::{bot_daemon, browser_tools};
 pub(crate) const REQUEST: &str = "bot_request";
 pub(crate) const ATTACH_IMAGE: &str = "bot_attach_image";
 pub(crate) const DESKTOP_TASK: &str = "bot_desktop_task";
+pub(crate) const DESKTOP_WORKER: &str = "bot_desktop_worker";
 const BROWSER: &str = "browser_";
 
-pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request e bot_github_prepare_review (contas que a pessoa liberou para você; também exigem o computador dela conectado; o review só é publicado quando ela clica no cartão), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). bot_read_self mostra suas configurações; bot_adjust_self muda suas instruções e perfil ou remove uma skill ou um MCP, sem ampliar acessos; bot_configure propõe adicionar skills e MCPs ou criar outro bot neste host, com aprovação no chat direto; bot_ui_catalog lista os componentes de UI das respostas. Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat. Projetos do computador da pessoa aparecem em bot_list_workspaces com computer \"desktop\": peça acesso com bot_request, delegue com bot_desktop_task (não use lynx_* neles) e passe o projectId em bot_attach_image e nos comandos em segundo plano. Cada resposta chega depois nesta conversa.";
+pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request e bot_github_prepare_review (contas que a pessoa liberou para você; também exigem o computador dela conectado; o review só é publicado quando ela clica no cartão), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). bot_read_self mostra suas configurações; bot_adjust_self muda suas instruções e perfil ou remove uma skill ou um MCP, sem ampliar acessos; bot_configure propõe adicionar skills e MCPs ou criar outro bot neste host, com aprovação no chat direto; bot_ui_catalog lista os componentes de UI das respostas. Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat. Projetos do computador da pessoa aparecem em bot_list_workspaces com computer \"desktop\": peça acesso com bot_request, delegue com bot_desktop_task (não use lynx_* neles; para ler, perguntar ou parar esse worker use bot_desktop_worker) e passe o projectId em bot_attach_image e nos comandos em segundo plano. Cada resposta chega depois nesta conversa.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut all = vec![
@@ -54,6 +55,16 @@ pub(crate) fn definitions() -> Vec<Value> {
             "agent": { "type": "string", "enum": ["claude", "codex", "opencode"] },
             "worktree": { "type": "string", "enum": ["current", "new"], "description": "new abre um worktree separado." },
         }, "required": ["projectId", "task"] },
+    }));
+    all.push(json!({
+        "name": DESKTOP_WORKER,
+        "description": "Lê, manda mensagem ou para um worker que bot_desktop_task começou, como lynx_worker_read, lynx_ask e lynx_worker_stop. A resposta chega nesta conversa.",
+        "inputSchema": { "type": "object", "properties": {
+            "projectId": { "type": "string", "description": "O projeto em que o worker foi começado." },
+            "memberId": { "type": "string", "description": "O id que veio quando o worker começou." },
+            "action": { "type": "string", "enum": ["read", "ask", "stop"] },
+            "text": { "type": "string", "description": "A mensagem de ask." },
+        }, "required": ["projectId", "memberId", "action"] },
     }));
     all.extend(bot_private::definitions());
     all.extend(bot_command_tools::definitions().into_iter().map(|mut tool| {
@@ -115,7 +126,15 @@ impl ToolTransport for HostCli {
                 arguments: prepared,
             });
         }
-        if [REQUEST, ATTACH_IMAGE, DESKTOP_TASK, LIST_BOTS, MESSAGE].contains(&tool)
+        if [
+            REQUEST,
+            ATTACH_IMAGE,
+            DESKTOP_TASK,
+            DESKTOP_WORKER,
+            LIST_BOTS,
+            MESSAGE,
+        ]
+        .contains(&tool)
             || tool == bot_configuration::TOOL
             || bot_self::handles(tool)
             || bot_command_tools::handles(tool)

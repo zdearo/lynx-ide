@@ -132,7 +132,7 @@ Os bots deste computador podem chamar uns aos outros e conversar em privado, um 
 
 Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
 
-Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro. Bots de máquinas diferentes também conversam: o computador leva a mensagem de uma à outra, e a conversa fica nele. Com o Lynx fechado, o que um bot de host manda para outra máquina fica guardado no host e é entregue quando você abrir o Lynx. Se a máquina de quem recebe estiver fora do ar, o remetente é avisado de que não houve resposta.
+Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro. Bots de máquinas diferentes também conversam: o computador leva a mensagem de uma à outra, e a conversa fica nele. Com o Lynx fechado, o que um bot de host manda para outra máquina fica guardado no host e é entregue quando você abrir o Lynx. Se a máquina de quem recebe estiver fora do ar, a mensagem espera neste computador e é enviada quando ela voltar.
 
 ## Memória
 

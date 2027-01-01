@@ -373,7 +373,12 @@ impl Daemon {
             orchestration: enabled,
             projects: self.projects(),
             peers: self.peers(),
-            desktop_projects: Vec::new(),
+            desktop_projects: self
+                .setup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .desktop_projects
+                .clone(),
         };
         keep_setup(self, setup)
     }

@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use super::bot_folder::{self, BotDetail, BotsRoot};
-use super::bot_private::PrivateMessages;
+use super::bot_private::{PrivateHost, PrivateMessages};
 use super::bot_private_app::AppPrivate;
 use super::channel_chat::ChannelChat;
 use super::channel_turns;
@@ -34,6 +34,8 @@ const MAIN_THREAD: &str = "main";
 /// A bot of this computer, as a host names it.
 const DESKTOP: &str = "@desktop";
 const MAX_REPORT: usize = 40_000;
+/// Private messages that may wait for hosts to come back.
+const MAX_HELD: usize = 100;
 /// How many items done are remembered, so one the host still had is not done again.
 const KEPT: usize = 500;
 
@@ -42,6 +44,16 @@ struct Done {
     host: String,
     id: String,
     note: Option<String>,
+}
+
+/// A private message for a bot whose host was out of reach.
+#[derive(Clone, Serialize, Deserialize)]
+struct Held {
+    host: String,
+    pair: String,
+    to: String,
+    origin: String,
+    text: String,
 }
 
 /// Something this computer still has to tell a host.
@@ -56,6 +68,7 @@ struct Post {
 struct State {
     done: Vec<Done>,
     outbox: Vec<Post>,
+    held: Vec<Held>,
 }
 
 pub struct HostBridge {
@@ -80,6 +93,41 @@ impl HostBridge {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hold(&self, held: Held) -> Result<(), String> {
+        let mut room = false;
+        self.edit(|state| {
+            room = state.held.len() < MAX_HELD;
+            if room {
+                state.held.push(held);
+            }
+        });
+        room.then_some(())
+            .ok_or_else(|| "Há mensagens demais esperando esse computador voltar.".to_owned())
+    }
+
+    /// Hands the messages held for `host` to `send`, in order. One it refuses goes to `failed`.
+    fn release(
+        &self,
+        host: &str,
+        mut send: impl FnMut(&Held) -> Result<(), String>,
+        mut failed: impl FnMut(&Held, String),
+    ) {
+        loop {
+            let next = self.state().held.iter().position(|held| held.host == host);
+            let Some(at) = next else {
+                return;
+            };
+            let mut taken = None;
+            self.edit(|state| taken = Some(state.held.remove(at)));
+            let Some(held) = taken else {
+                return;
+            };
+            if let Err(error) = send(&held) {
+                failed(&held, error);
+            }
+        }
     }
 
     /// The oldest thing to tell `host`, and where it sits in the outbox.
@@ -170,6 +218,9 @@ fn call<T: serde::de::DeserializeOwned>(
     host_bots::call(app, host, BotRequest::Bridge { request }).map_err(|error| error.to_string())
 }
 
+/// One request to a host and what it answered.
+type Call<'a> = dyn FnMut(BridgeRequest) -> Result<Value, String> + 'a;
+
 /// Keeps `request` for `host` until it gets there.
 fn post(app: &AppHandle, host: &str, request: impl FnOnce(String) -> BridgeRequest) {
     let request = request(Uuid::new_v4().simple().to_string());
@@ -190,14 +241,57 @@ fn flush(app: &AppHandle, host: &str) {
         .working
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    send_outbox(app, &bridge, host);
+    send_outbox(&bridge, host, &mut |request| call(app, host, request));
+}
+
+/// Keeps a private message for `to` when its host cannot be reached; false to send it now.
+pub fn hold(
+    app: &AppHandle,
+    pair: &str,
+    to: &str,
+    origin: &SessionKey,
+    text: &str,
+) -> Result<bool, String> {
+    let Some((_, host)) = host_bots::split(to) else {
+        return Ok(false);
+    };
+    let bridge = app.state::<Arc<HostBridge>>();
+    // Behind what already waits, so the order stays.
+    let waiting = bridge.state().held.iter().any(|held| held.host == host);
+    // Reading the queue changes nothing, and tells whether the host answers.
+    if !waiting && call::<Value>(app, host, BridgeRequest::Take).is_ok() {
+        return Ok(false);
+    }
+    bridge.hold(Held {
+        host: host.to_owned(),
+        pair: pair.to_owned(),
+        to: to.to_owned(),
+        origin: origin.to_string(),
+        text: text.to_owned(),
+    })?;
+    Ok(true)
+}
+
+fn release(app: &AppHandle, bridge: &HostBridge, host: &str) {
+    let host_private = AppPrivate(app.clone());
+    let origin = |held: &Held| held.origin.parse::<SessionKey>().map_err(|_| "origem");
+    bridge.release(
+        host,
+        |held| host_private.queue(&held.pair, &held.to, &origin(held)?, &held.text),
+        |held, error| {
+            if let Ok(origin) = origin(held) {
+                let note = format!("{PRIVATE_NOTE}: sua mensagem não foi entregue. {error}");
+                host_private.deliver(&origin, &note);
+            }
+        },
+    );
 }
 
 /// In order, stopping at the first the host does not take.
-fn send_outbox(app: &AppHandle, bridge: &HostBridge, host: &str) {
+fn send_outbox(bridge: &HostBridge, host: &str, call: &mut Call) {
     // Posts are only appended while this runs, so the place of the one sent does not move.
     while let Some((at, request)) = bridge.next_post(host) {
-        if let Err(error) = call::<Value>(app, host, request) {
+        if let Err(error) = call(request) {
             log::info!("could not reach a host's bots: {error}");
             return;
         }
@@ -279,11 +373,27 @@ pub fn drain(app: &AppHandle, host: &str) {
         .working
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let items: Vec<BridgeItem> = match call(app, host, BridgeRequest::Take) {
+    let reach = &mut |request| call(app, host, request);
+    if take(&bridge, host, reach, |item| perform(app, host, item)) {
+        release(app, &bridge, host);
+    }
+}
+
+/// Does what waits on `host`, answers it and tells it the rest. False when it stopped answering.
+fn take(
+    bridge: &HostBridge,
+    host: &str,
+    call: &mut Call,
+    mut perform: impl FnMut(&BridgeItem) -> Option<Option<String>>,
+) -> bool {
+    let taken = call(BridgeRequest::Take).and_then(|items| {
+        serde_json::from_value::<Vec<BridgeItem>>(items).map_err(|error| error.to_string())
+    });
+    let items = match taken {
         Ok(items) => items,
         Err(error) => {
             log::info!("could not read what a host's bots ask: {error}");
-            return;
+            return false;
         }
     };
     for item in items {
@@ -296,7 +406,7 @@ pub fn drain(app: &AppHandle, host: &str) {
         let note = match found {
             Some(note) => note,
             None => {
-                let Some(note) = perform(app, host, &item) else {
+                let Some(note) = perform(&item) else {
                     continue;
                 };
                 bridge.edit(|state| {
@@ -312,12 +422,13 @@ pub fn drain(app: &AppHandle, host: &str) {
             }
         };
         let request = BridgeRequest::Done { id: item.id, note };
-        if let Err(error) = call::<Value>(app, host, request) {
+        if let Err(error) = call(request) {
             log::info!("could not answer a host's bots: {error}");
-            return;
+            return false;
         }
     }
-    send_outbox(app, &bridge, host);
+    send_outbox(bridge, host, call);
+    true
 }
 
 /// Who `session` says asked, as the screen names it; none unless `host` is known to have that bot.
@@ -341,7 +452,7 @@ fn perform(app: &AppHandle, host: &str, item: &BridgeItem) -> Option<Option<Stri
     }
     let field = |name: &str| item.payload.get(name).and_then(Value::as_str);
     match item.kind.as_str() {
-        "access" | "task" | "image" | "command" | "commands" | "stop" => {
+        "access" | "task" | "worker" | "image" | "command" | "commands" | "stop" => {
             Some(host_projects::perform(
                 &AppDesktop(app.clone()),
                 &app.state::<Arc<HostGrants>>(),
@@ -500,7 +611,223 @@ impl RemoteMembers for AppRemoteMembers {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
+    use lynx_core::bots::channel::NewChannel;
+    use lynx_core::bots::channel_chat::{ChannelRouter, ClaudeAnswer};
+    use lynx_core::bots::channel_turns::{ChannelDesk, ChannelRuns, conversation_of};
+    use lynx_core::chat::chat_dispatch::{ChatDispatch, ChatHost, PromptText};
+    use lynx_core::chat::chat_history::ChatHistory;
+    use lynx_core::chat::chat_queue::{ChatQueue, Outgoing, QueuedMessage};
+    use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
+    use lynx_core::chat::worker_runs::{WorkerRuns, WorkerStarted};
+    use lynx_core::storage::Database;
+
+    use super::super::host_workers;
     use super::*;
+
+    /// A host, as the bridge reaches it: what waits on it and what it was told.
+    #[test]
+    fn what_a_host_asks_is_done_once_and_what_it_must_hear_arrives_in_order() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bridge = HostBridge::new(dir.path().join("host-bridge.json"));
+        bridge.edit(|state| {
+            state.outbox.push(Post {
+                host: "h".to_owned(),
+                request: BridgeRequest::Deliver {
+                    id: "d1".to_owned(),
+                    session: "bot:ada:main".to_owned(),
+                    note: "report".to_owned(),
+                },
+            });
+        });
+        let item = serde_json::json!([
+            { "id": "i1", "session": "bot:ada:main", "kind": "task", "payload": {} }
+        ]);
+        let mut said = Vec::new();
+        let mut done = 0;
+        // The answer gets lost the first time: the host still has the item.
+        for reachable in [false, true] {
+            let answered = take(
+                &bridge,
+                "h",
+                &mut |request| match request {
+                    BridgeRequest::Take => Ok(item.clone()),
+                    BridgeRequest::Done { note, .. } if reachable => {
+                        said.push(note.expect("note"));
+                        Ok(Value::Null)
+                    }
+                    BridgeRequest::Deliver { note, .. } if reachable => {
+                        said.push(note);
+                        Ok(Value::Null)
+                    }
+                    _ => Err("out of reach".to_owned()),
+                },
+                |_| {
+                    done += 1;
+                    Some(Some("started".to_owned()))
+                },
+            );
+            assert_eq!(answered, reachable);
+        }
+        assert_eq!(done, 1);
+        assert_eq!(said, ["started", "report"]);
+        assert!(bridge.next_post("h").is_none());
+    }
+
+    struct Quiet;
+
+    impl ChatHost for Quiet {
+        fn event(&self, _: &str, _: &ChatEvent) {}
+        fn queue(&self, _: &str, _: Vec<QueuedMessage>, _: Option<PromptText>) {}
+        fn divert(&self, _: &str, event: ChatEvent) -> Option<ChatEvent> {
+            Some(event)
+        }
+        fn take(&self, _: &str, message: Outgoing) -> Option<Outgoing> {
+            Some(message)
+        }
+        fn worker_started(&self, _: WorkerStarted) {}
+        fn report(&self, _: &str, _: bool, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn worker_ended(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct NoRouter;
+
+    impl ChannelRouter for NoRouter {
+        fn ask_in(&self, _: &std::path::Path, _: &str, _: &str) -> ClaudeAnswer {
+            unreachable!("one member, no router")
+        }
+    }
+
+    struct Roster;
+
+    impl Members for Roster {
+        fn detail(&self, id: &str) -> Option<BotDetail> {
+            self.has(id).then(|| BotDetail {
+                id: id.to_owned(),
+                name: "Ada".to_owned(),
+                title: None,
+                color: String::new(),
+                face: None,
+                provider: "claude".to_owned(),
+                model: None,
+                instructions: String::new(),
+                folder: String::new(),
+                team: None,
+            })
+        }
+        fn has(&self, id: &str) -> bool {
+            id == "ada@h"
+        }
+    }
+
+    /// Answers a member's turn the way what the host logs comes back, with a worker on the way.
+    struct Host {
+        desk: Arc<OnceLock<ChannelDesk>>,
+    }
+
+    impl RemoteMembers for Host {
+        fn send(
+            &self,
+            channel: &str,
+            bot: &str,
+            _: &Briefing,
+            _: Option<ChatMode>,
+        ) -> Result<(), String> {
+            let desk = self.desk.get().ok_or("no desk")?.clone();
+            let session = SessionKey::of(bot, &format!("ch-{channel}"));
+            std::thread::spawn(move || {
+                // Let the turn be waited for before it answers.
+                std::thread::sleep(Duration::from_millis(50));
+                let started = WorkerStarted {
+                    parent: session.to_string(),
+                    session: "worker-1@h".to_owned(),
+                    member: "m1".to_owned(),
+                    role: "worker".to_owned(),
+                    agent: "claude".to_owned(),
+                    worktree: "/srv/site".to_owned(),
+                    model: None,
+                    text: "fix it".to_owned(),
+                    at: 1.0,
+                };
+                desk.relay(&session, ChatEvent::TurnStarted);
+                let text = "done".to_owned();
+                desk.relay(&session, ChatEvent::Message { text });
+                host_workers::keep(&desk.dispatch.history, &started).expect("card");
+                let stop_reason = "end_turn".to_owned();
+                desk.relay(&session, ChatEvent::TurnEnded { stop_reason });
+            });
+            Ok(())
+        }
+        fn cancel(&self, _: &SessionKey) {}
+    }
+
+    #[test]
+    fn a_hosts_member_takes_its_turn_in_a_channel_kept_here_and_its_card_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chat = Arc::new(
+            ChannelChat::new(
+                dir.path().join("bots"),
+                dir.path().join("channels"),
+                Arc::new(NoRouter),
+            )
+            .with_members(Arc::new(Roster)),
+        );
+        let channel = chat
+            .create(NewChannel {
+                name: "Team".to_owned(),
+                members: vec!["ada@h".to_owned()],
+            })
+            .expect("channel");
+        let database = Database::open(&dir.path().join("app.db")).expect("database");
+        let history = Arc::new(ChatHistory::new(database));
+        let cell = Arc::new(OnceLock::new());
+        let desk = ChannelDesk {
+            chat,
+            runs: Arc::new(ChannelRuns::default()),
+            dispatch: ChatDispatch {
+                history: Arc::clone(&history),
+                sessions: Arc::new(ChatSessions::new(dir.path().to_path_buf(), |_, _| {})),
+                queue: Arc::new(ChatQueue::default()),
+                runs: Arc::new(WorkerRuns::default()),
+                host: Arc::new(Quiet),
+            },
+            remote: Some(Arc::new(Host { desk: cell.clone() })),
+        };
+        assert!(cell.set(desk.clone()).is_ok());
+        let conversation = conversation_of(&channel.id);
+        let message = Outgoing {
+            worktree: dir.path().display().to_string(),
+            agent: ChatAgent::Claude,
+            choice: ChatChoice::default(),
+            text: "hello".to_owned(),
+            images: Vec::new(),
+            to: None,
+            origin: None,
+        };
+        desk.dispatch
+            .enqueue(&conversation, &message)
+            .expect("queued");
+        desk.run(&channel.id, message, |_, _, _| {});
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while desk.runs.writing(&channel.id) {
+            assert!(std::time::Instant::now() < deadline, "the turn never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        history.flush(&conversation).expect("flush");
+        // Read again, as the screen does.
+        let page = history.page(&conversation, None).expect("page");
+        assert!(page.items.contains("done"), "{}", page.items);
+        assert!(page.items.contains("worker-1@h"), "{}", page.items);
+        assert_eq!(
+            history.workers("bot:ada@h:ch-team").expect("workers").len(),
+            1
+        );
+    }
 
     #[test]
     fn what_a_host_still_has_to_hear_is_kept_and_read_in_order() {
@@ -523,6 +850,41 @@ mod tests {
         assert_eq!(at, 1);
         assert!(matches!(request, BridgeRequest::Leave { channel, .. } if channel == "b"));
         assert!(again.next_post("j").is_none());
+    }
+
+    #[test]
+    fn a_message_for_a_host_out_of_reach_waits_and_is_sent_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("host-bridge.json");
+        let bridge = HostBridge::new(file.clone());
+        for (host, text) in [("h", "one"), ("i", "other"), ("h", "two")] {
+            let held = Held {
+                host: host.to_owned(),
+                pair: "dm.ada.bento+h".to_owned(),
+                to: format!("bento@{host}"),
+                origin: "bot:ada:main".to_owned(),
+                text: text.to_owned(),
+            };
+            bridge.hold(held).expect("room");
+        }
+        // The app closed meanwhile.
+        let again = HostBridge::new(file);
+        let mut sent = Vec::new();
+        let mut refused = Vec::new();
+        again.release(
+            "h",
+            |held| {
+                sent.push(held.text.clone());
+                (held.text == "one")
+                    .then_some(())
+                    .ok_or_else(|| "gone".to_owned())
+            },
+            |held, error| refused.push((held.text.clone(), error)),
+        );
+        assert_eq!(sent, ["one", "two"]);
+        assert_eq!(refused, [("two".to_owned(), "gone".to_owned())]);
+        again.release("h", |_| panic!("sent again"), |_, _| {});
+        assert_eq!(again.state().held.len(), 1);
     }
 
     #[test]

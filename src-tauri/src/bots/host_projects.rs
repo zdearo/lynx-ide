@@ -222,6 +222,9 @@ fn run(
                 project_name: name,
                 reason: reason.chars().take(1000).collect(),
                 desktop: true,
+                items: Vec::new(),
+                configuration: None,
+                github_review: None,
             },
         )?;
         desk.asked(bot);

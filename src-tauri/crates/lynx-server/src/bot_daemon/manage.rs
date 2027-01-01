@@ -6,13 +6,17 @@ use std::sync::PoisonError;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use lynx_core::bots::bot_configuration::{self, ConfigurationChange};
 use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
+use lynx_core::bots::bot_delete_impact::delete_impact;
 use lynx_core::bots::bot_folder::{self, Grant};
+use lynx_core::bots::bot_github_review;
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::channel::DESK;
 use lynx_core::bots::{
-    bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_skills, mcp_client,
+    bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_self, bot_skills,
+    mcp_client,
 };
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, PromptImage, ToolActivity};
@@ -139,6 +143,21 @@ impl Daemon {
                 }
                 .map_err(failure)?,
             ),
+            ManageRequest::Prepare { mut change } => {
+                serde_json::to_value(change.prepare(&self.bots, id).map_err(failure)?)
+            }
+            ManageRequest::Apply { change } => {
+                let request = uuid::Uuid::new_v4().to_string();
+                serde_json::to_value(change.apply(&self.bots, id, &request).map_err(failure)?)
+            }
+            ManageRequest::Impact => {
+                let orchestration = self
+                    .log
+                    .orchestration
+                    .get()
+                    .ok_or_else(|| failure("The orchestration is not ready."))?;
+                serde_json::to_value(delete_impact(&self.team, orchestration, id).map_err(failure)?)
+            }
             ManageRequest::Grants => {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
             }
@@ -183,20 +202,42 @@ impl Daemon {
             ManageRequest::CommandStop { session } => {
                 serde_json::to_value(self.commands.stop(id, &session).map_err(failure)?)
             }
-            ManageRequest::Decide { ask, approve } => {
-                self.decide(id, &ask, approve).map_err(failure)?;
+            ManageRequest::Decide { ask, approve, note } => {
+                self.decide(id, &ask, approve, note).map_err(failure)?;
                 Ok(Value::Null)
             }
         };
         value.map_err(failure)
     }
 
-    fn decide(&self, bot: &str, id: &str, approve: bool) -> Result<(), String> {
+    fn decide(
+        &self,
+        bot: &str,
+        id: &str,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<(), String> {
         let ask = self
             .asks_of(bot)
             .into_iter()
             .find(|ask| ask.id == id)
             .ok_or("That request is not waiting any more.")?;
+        if ask.github_review.is_some() {
+            let note = note.ok_or("Review that request on the computer that prepared it.")?;
+            self.edit_asks(|asks| asks.retain(|ask| ask.id != id))?;
+            return self.hand_to(&ask.session, &note);
+        }
+        if let Some(change) = &ask.configuration {
+            let note = if approve {
+                change
+                    .apply(&self.bots, bot, &ask.id)
+                    .map_err(|error| error.to_string())?
+            } else {
+                bot_configuration::REFUSED.to_owned()
+            };
+            self.edit_asks(|asks| asks.retain(|ask| ask.id != id))?;
+            return self.hand_to(&ask.session, &note);
+        }
         if approve {
             let project = self
                 .registered()
@@ -241,6 +282,11 @@ impl Daemon {
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
                 DESKTOP_TASK => self.desktop_task(session, arguments),
                 LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
+                bot_configuration::TOOL => self.configure(&key, arguments),
+                bot_github_review::TOOL => self.review_card(&key, arguments),
+                tool if bot_self::handles(tool) => {
+                    bot_self::call(&self.bots, &key, tool, arguments)
+                }
                 tool if bot_command_tools::handles(tool) => self
                     .desktop_command(session, tool, arguments)
                     .unwrap_or_else(|| self.command_tool(&key, tool, arguments)),
@@ -303,6 +349,9 @@ impl Daemon {
             project_name: project.name.clone(),
             desktop: false,
             reason: reason.chars().take(1000).collect(),
+            items: Vec::new(),
+            configuration: None,
+            github_review: None,
         };
         self.edit_asks(|asks| {
             let waiting = asks
@@ -316,6 +365,69 @@ impl Daemon {
             "Pedi à pessoa o acesso a {}. Ela aprova no chat, e você retoma a tarefa depois da aprovação.",
             project.name
         ))
+    }
+
+    /// `bot_configure`: the proposal waits on a card, and only the person's yes applies it.
+    fn configure(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        if !matches!(session, SessionKey::Thread { .. }) {
+            return Err("Propostas de configuração precisam ser feitas no chat direto.".into());
+        }
+        let reason = arguments
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .ok_or("Informe o motivo com o campo reason.")?;
+        let mut change: ConfigurationChange = arguments
+            .get("change")
+            .cloned()
+            .and_then(|change| serde_json::from_value(change).ok())
+            .ok_or(bot_configuration::INVALID_CHANGE)?;
+        let items = change
+            .prepare(&self.bots, session.bot())
+            .map_err(|error| error.to_string())?;
+        let ask = HostAsk {
+            id: uuid::Uuid::new_v4().to_string(),
+            session: session.to_string(),
+            project_id: String::new(),
+            project_name: String::new(),
+            desktop: false,
+            reason: reason.chars().take(1000).collect(),
+            items,
+            configuration: Some(change),
+            github_review: None,
+        };
+        self.edit_asks(|asks| {
+            let waiting = asks
+                .iter()
+                .any(|one| one.session == ask.session && one.configuration == ask.configuration);
+            if !waiting {
+                asks.push(ask);
+            }
+        })?;
+        Ok("Pedi à pessoa: alteração de configuração. Ela aprova no chat, e você retoma a tarefa depois da aprovação.".into())
+    }
+
+    fn review_card(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let review = arguments
+            .get("review")
+            .and_then(|review| serde_json::from_value(review.clone()).ok());
+        let (Some(id), Some(review)) = (arguments["askId"].as_str(), review) else {
+            return Err("O computador da pessoa não preparou esse review.".into());
+        };
+        let ask = HostAsk {
+            id: id.to_owned(),
+            session: session.to_string(),
+            project_id: String::new(),
+            project_name: String::new(),
+            desktop: false,
+            reason: "Publish this comment-only review to GitHub?".into(),
+            items: Vec::new(),
+            configuration: None,
+            github_review: Some(review),
+        };
+        self.edit_asks(|asks| asks.push(ask))?;
+        Ok("Pedi à pessoa: GitHub review. Ela publica pelo cartão no chat.".into())
     }
 
     fn attach_image(&self, session: &str, bot: &str, arguments: &Value) -> Result<String, String> {

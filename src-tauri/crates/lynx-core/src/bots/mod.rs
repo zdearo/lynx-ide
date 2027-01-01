@@ -6,10 +6,15 @@ pub mod avatar_look;
 pub mod avatar_shape;
 pub mod base_instructions;
 pub mod bot_command_tools;
+pub mod bot_configuration;
 #[cfg(feature = "storage")]
 pub mod bot_connections;
+#[cfg(feature = "storage")]
+pub mod bot_delete_impact;
 pub mod bot_execution_policy;
 pub mod bot_folder;
+#[cfg(feature = "storage")]
+pub mod bot_github_review;
 pub mod bot_home;
 pub mod bot_home_fs;
 pub mod bot_image_file;
@@ -24,6 +29,7 @@ pub mod bot_processes;
 pub mod bot_profile;
 pub mod bot_recall;
 pub mod bot_secrets;
+pub mod bot_self;
 pub mod bot_skills;
 #[cfg(feature = "storage")]
 pub mod bot_team;

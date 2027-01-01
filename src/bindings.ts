@@ -152,6 +152,8 @@ export const commands = {
 	/**  The projects of this computer a host's bot was let into. */
 	botsDesktopGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_desktop_grants", { id })),
 	botsRevokeDesktopAccess: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_desktop_access", { id, repoId })),
+	/**  Registers a host bot's worker folder as a checkout of this window, so its changes open here. */
+	botsHostWorktree: (id: string, path: string) => typedError<string, IpcError>(__TAURI_INVOKE("bots_host_worktree", { id, path })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
@@ -2204,6 +2206,11 @@ export type HostAsk = {
 	reason: string,
 	/**  Of a project of the desktop, which decides it: the host never sets it. */
 	desktop?: boolean,
+	/**  A `bot_configure` proposal instead of a project, with what its card shows. */
+	items?: string[],
+	configuration?: ConfigurationChange | null,
+	/**  A review the desktop prepared; the desktop shows its own copy and is who posts it. */
+	githubReview?: PreparedGitHubReview | null,
 };
 
 /**  The engine of the machine a worktree is on, when that is not this computer. */

@@ -4,6 +4,7 @@
 
 use super::bot_catalog::BotCatalog;
 use lynx_core::bots::bot_connections::ConnectionKind;
+use lynx_core::bots::bot_github_review::PreparedGitHubReview;
 use lynx_core::bots::bot_home::{self, BotHomeFailure, BotHomeFailureKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -107,8 +108,13 @@ struct Follow {
     after: HashMap<String, u64>,
 }
 
+/// A review a host's bot proposed, kept where the account is: by card id, with whose it is.
+type Reviews = HashMap<String, (String, PreparedGitHubReview)>;
+
 pub struct HostBots {
     file: PathBuf,
+    /// Held while the reviews file is changed.
+    reviews: Mutex<()>,
     known: Mutex<Vec<Known>>,
     /// Of the hosts being followed, each with its thread.
     follows: Mutex<HashMap<String, Follow>>,
@@ -126,9 +132,58 @@ impl HostBots {
             .unwrap_or_default();
         Self {
             file,
+            reviews: Mutex::default(),
             known: Mutex::new(known),
             follows: Mutex::default(),
         }
+    }
+
+    fn reviews_file(&self) -> PathBuf {
+        self.file.with_file_name("host-reviews.json")
+    }
+
+    fn reviews(&self) -> Reviews {
+        std::fs::read(self.reviews_file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn edit_reviews<T>(&self, edit: impl FnOnce(&mut Reviews) -> T) -> Result<T, String> {
+        let _guard = lock(&self.reviews);
+        let mut reviews = self.reviews();
+        let done = edit(&mut reviews);
+        let bytes = serde_json::to_vec(&reviews).map_err(|error| error.to_string())?;
+        private_file::write(&self.reviews_file(), &bytes).map_err(|error| error.to_string())?;
+        Ok(done)
+    }
+
+    /// Keeps the review `bot` (`<bot>@<host>`) proposed, and returns its card's id.
+    pub fn keep_review(&self, bot: &str, review: &PreparedGitHubReview) -> Result<String, String> {
+        let id = Uuid::new_v4().simple().to_string();
+        self.edit_reviews(|reviews| {
+            reviews.insert(id.clone(), (bot.to_owned(), review.clone()));
+        })?;
+        Ok(id)
+    }
+
+    pub fn review(&self, bot: &str, ask: &str) -> Option<PreparedGitHubReview> {
+        let (owner, review) = self.reviews().remove(ask)?;
+        (owner == bot).then_some(review)
+    }
+
+    /// Consumed before posting, so one card never posts twice.
+    pub fn take_review(
+        &self,
+        bot: &str,
+        ask: &str,
+    ) -> Result<Option<PreparedGitHubReview>, String> {
+        self.edit_reviews(|reviews| {
+            let mine = reviews.get(ask).is_some_and(|(owner, _)| owner == bot);
+            mine.then(|| reviews.remove(ask))
+                .flatten()
+                .map(|(_, review)| review)
+        })
     }
 
     fn save(&self, known: &[Known]) -> Result<(), AppError> {

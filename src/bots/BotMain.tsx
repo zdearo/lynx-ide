@@ -347,7 +347,7 @@ function BotWorkspaceContent({
   });
 
   useEffect(() => {
-    if (!botId || isHostBot(botId) || settingsFor) return;
+    if (!botId || settingsFor) return;
     let active = true;
     void unwrap(commands.botsDefaultProject(botId)).then(
       (projectId) => {

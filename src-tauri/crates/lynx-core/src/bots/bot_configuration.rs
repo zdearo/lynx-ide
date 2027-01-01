@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
 
+pub const TOOL: &str = "bot_configure";
+
 use super::bot_folder::{self, BotError, BotFace, BotProfile, BotSetup, NewBot};
 use super::{bot_mcp, bot_skills, command_permissions};
 
@@ -86,7 +88,7 @@ const SETTINGS: [&str; 12] = [
 ];
 
 /// Writes a skill from its parts, under the same checks as one the person picks.
-pub(super) fn write_skill(
+pub fn write_skill(
     bot_dir: &Path,
     name: &str,
     description: &str,
@@ -117,7 +119,7 @@ pub(super) fn write_skill(
 
 impl ConfigurationChange {
     /// Checks the request and returns what the card shows. Nothing is written: a skill is only staged.
-    pub(super) fn prepare(&mut self, bots_dir: &Path, id: &str) -> Result<Vec<String>, BotError> {
+    pub fn prepare(&mut self, bots_dir: &Path, id: &str) -> Result<Vec<String>, BotError> {
         if let Self::ForBot { bot, change } = self {
             only_lynx(id)?;
             let mut shown = change.prepare(bots_dir, bot)?;
@@ -138,12 +140,7 @@ impl ConfigurationChange {
         Ok(self.preview())
     }
 
-    pub(super) fn apply(
-        &self,
-        bots_dir: &Path,
-        id: &str,
-        request: &str,
-    ) -> Result<String, BotError> {
+    pub fn apply(&self, bots_dir: &Path, id: &str, request: &str) -> Result<String, BotError> {
         if let Self::ForBot { bot, change } = self {
             only_lynx(id)?;
             return change.apply(bots_dir, bot, request);
@@ -174,7 +171,7 @@ impl ConfigurationChange {
                 let mut face = face.as_deref().cloned();
                 if let Some(face) = &mut face {
                     let home = bots_dir.parent().unwrap_or(bots_dir);
-                    lynx_core::bots::avatar_library::carry(home, face);
+                    crate::bots::avatar_library::carry(home, face);
                 }
                 bot_folder::update_profile(
                     bots_dir,
@@ -370,7 +367,7 @@ impl ConfigurationChange {
 }
 
 fn only_lynx(id: &str) -> Result<(), BotError> {
-    if lynx_core::bots::lynx_bot::is_lynx(id) {
+    if crate::bots::lynx_bot::is_lynx(id) {
         return Ok(());
     }
     Err(invalid("only the Lynx bot changes other bots or settings"))
@@ -436,7 +433,7 @@ fn files_line(files: &[String]) -> String {
 }
 
 /// What the bot is told when the person refuses its proposal, so it does not claim the change was made.
-pub(super) const REFUSED: &str = "A pessoa recusou a proposta de configuração. Nada foi alterado. Não aplique essa mudança nem a repita sem um pedido novo da pessoa; diga isso a ela.";
+pub const REFUSED: &str = "A pessoa recusou a proposta de configuração. Nada foi alterado. Não aplique essa mudança nem a repita sem um pedido novo da pessoa; diga isso a ela.";
 
 fn new_bot(name: &str, instructions: &str) -> NewBot {
     NewBot {
@@ -454,9 +451,9 @@ fn invalid(reason: &str) -> BotError {
     BotError::InvalidConfiguration(reason.into())
 }
 
-pub(super) const INVALID_CHANGE: &str = "Configuração inválida. Informe change.operation e os campos da operação. Para um MCP HTTP, use {\"reason\":\"motivo\",\"change\":{\"operation\":\"addMcpUrl\",\"name\":\"exemplo\",\"url\":\"http://127.0.0.1:1234/mcp\"}}. Não inclua credenciais ou campos extras.";
+pub const INVALID_CHANGE: &str = "Configuração inválida. Informe change.operation e os campos da operação. Para um MCP HTTP, use {\"reason\":\"motivo\",\"change\":{\"operation\":\"addMcpUrl\",\"name\":\"exemplo\",\"url\":\"http://127.0.0.1:1234/mcp\"}}. Não inclua credenciais ou campos extras.";
 
-pub(super) fn definition() -> Value {
+pub fn definition() -> Value {
     let input = |operation: &str, fields: Value, required: &[&str]| {
         let mut properties = fields.as_object().cloned().unwrap_or_default();
         properties.insert("operation".into(), json!({ "const": operation }));
@@ -469,7 +466,7 @@ pub(super) fn definition() -> Value {
     };
     let string = json!({ "type": "string" });
     json!({
-        "name": super::bot_tools::CONFIGURE,
+        "name": TOOL,
         "description": "No chat direto, proponha uma mudança que a pessoa revisará no cartão do Lynx antes da aplicação. Use um único comando CLI com o JSON entre aspas simples. Exemplo para MCP HTTP: {\"reason\":\"Conectar o MCP pedido\",\"change\":{\"operation\":\"addMcpUrl\",\"name\":\"exemplo\",\"url\":\"http://127.0.0.1:1234/mcp\"}}. Campos de change por operação: updateInstructions usa instructions; addSkill usa path absoluto; addMcpCommand usa name, command e args opcional; createBot usa name e instructions. Nunca passe tokens, senhas, chaves, valores de env ou headers. Conexões com credenciais devem ser configuradas pela pessoa na aba de detalhes.",
         "inputSchema": {
             "type": "object",

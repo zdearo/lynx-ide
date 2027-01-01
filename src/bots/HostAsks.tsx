@@ -1,13 +1,35 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { commands, type HostAsk } from "@/bindings";
+import { commands, type AccessRequest, type HostAsk } from "@/bindings";
+import { refreshesBotsAfter } from "@/bots/access-request-model";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
+import { useBotsStore } from "@/bots/bots-store";
 import { useChatStore } from "@/chat/chat-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
+
+/** The card of a host's request, shaped like the ones of this computer. */
+function requestOf(ask: HostAsk): AccessRequest {
+  if (ask.githubReview)
+    return {
+      kind: "githubReview",
+      items: [],
+      repoId: null,
+      state: "pending",
+      configuration: null,
+      githubReview: ask.githubReview,
+    };
+  return {
+    kind: ask.configuration ? "configuration" : "project",
+    items: ask.configuration ? ask.items : [ask.projectName],
+    repoId: ask.configuration ? null : ask.projectId,
+    state: "pending",
+    configuration: ask.configuration,
+  };
+}
 
 /** What a bot of a host asked for in this conversation, over the composer. */
 export function HostAsks({
@@ -53,6 +75,8 @@ export function HostAsks({
       setAsks((found) => found.filter((one) => one.id !== ask.id));
       // The Inbox reads who still waits.
       useBotPreviewStore.getState().invalidate(bot);
+      if (refreshesBotsAfter(requestOf(ask), approve))
+        await useBotsStore.getState().load();
     } catch (error) {
       toast.error(copy.bots.access.failed, {
         description: errorMessage(error),
@@ -68,13 +92,7 @@ export function HostAsks({
       {asks.map((ask) => (
         <AccessRequestCard
           key={ask.id}
-          request={{
-            kind: "project",
-            items: [ask.projectName],
-            repoId: ask.projectId,
-            state: "pending",
-            configuration: null,
-          }}
+          request={requestOf(ask)}
           reason={ask.reason}
           warning={ask.desktop ? copy.bots.access.desktopWarning : undefined}
           busy={deciding === ask.id}

@@ -21,7 +21,7 @@ use lynx_core::bots::avatar_look;
 use lynx_core::bots::avatar_shape;
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::error::WorktreeError;
-use lynx_server::bot_rpc::{HostAsk, ManageRequest};
+use lynx_server::bot_rpc::{BotRequest, HostAsk, ManageRequest};
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_bots::HostBots;
 use super::host_bridge;
 use super::host_channels;
 use super::host_projects::HostGrants;
@@ -1182,13 +1183,18 @@ pub async fn bots_private_stopped(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_delete_impact(
+    app: AppHandle,
     team: State<'_, Arc<TeamService>>,
     orchestration: State<'_, Arc<Orchestration>>,
     id: String,
 ) -> Result<DeleteImpact, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Impact).await {
+        return done;
+    }
     let team = Arc::clone(team.inner());
     let orchestration = Arc::clone(orchestration.inner());
-    run_blocking(move || delete_impact(&team, &orchestration, &id)).await
+    run_blocking(move || delete_impact(&team, &orchestration, &id).map_err(AppError::TaskFailed))
+        .await
 }
 
 /// The folder goes first, so a bot that is answering is refused before the team is touched. Once the folder is
@@ -1400,8 +1406,8 @@ pub async fn bots_approve_access(
 fn applied_by_the_app(change: &ConfigurationChange) -> bool {
     match change {
         ConfigurationChange::SetSetting { .. } => true,
-        ConfigurationChange::ForBot { change, .. } => {
-            matches!(**change, ConfigurationChange::DeleteBot {})
+        ConfigurationChange::ForBot { bot, change } => {
+            bot.contains('@') || matches!(**change, ConfigurationChange::DeleteBot {})
         }
         _ => false,
     }
@@ -1414,6 +1420,21 @@ fn apply_in_app(
     change: ConfigurationChange,
 ) -> Result<String, String> {
     match change {
+        ConfigurationChange::ForBot { bot, change } if bot.contains('@') => {
+            let (id, host) = host_bots::split(&bot).ok_or("bot sem máquina")?;
+            if matches!(*change, ConfigurationChange::DeleteBot {}) {
+                host_bots::delete(app, host, id).map_err(|error| error.to_string())?;
+                return Ok(format!("O bot {bot} foi apagado."));
+            }
+            let request = BotRequest::Manage {
+                id: id.to_owned(),
+                request: ManageRequest::Apply { change: *change },
+            };
+            let note: String =
+                host_bots::call(app, host, request).map_err(|error| error.to_string())?;
+            host_bots::refresh(app, host).map_err(|error| error.to_string())?;
+            Ok(note)
+        }
         ConfigurationChange::ForBot { bot, .. } => {
             let team_changed = remove_local_bot(app, chat, &bot).map_err(|e| e.to_string())?;
             if team_changed {
@@ -1611,8 +1632,10 @@ pub async fn bots_deny_access(
         if matches!(kind, RequestKind::Configuration | RequestKind::GithubReview) {
             let session = SessionKey::thread(&id, &thread);
             let note = if kind == RequestKind::GithubReview {
-                "The owner refused to post this review. Do not publish or ask again without a new request."
-            } else { bot_configuration::REFUSED };
+                REVIEW_REFUSED
+            } else {
+                bot_configuration::REFUSED
+            };
             chat.wake(&session, note);
             BotChat::kick(Arc::clone(&chat), session);
         }
@@ -1621,23 +1644,35 @@ pub async fn bots_deny_access(
     .await
 }
 
+const REVIEW_REFUSED: &str =
+    "The owner refused to post this review. Do not publish or ask again without a new request.";
+
 /// What a host's bot asked the person for and they have not decided.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, IpcError> {
     let local = app.state::<Arc<HostGrants>>().asks_of(&id);
-    let host = host_bots::managed::<Vec<HostAsk>>(&app, &id, || ManageRequest::Asks)
+    let found = host_bots::managed::<Vec<HostAsk>>(&app, &id, || ManageRequest::Asks)
         .await
         .unwrap_or_else(|| Ok(Vec::new()));
     // What was asked of this computer is answered with the host out of reach too.
-    let mut asks = match host {
+    let found = match found {
         Err(_) if !local.is_empty() => Vec::new(),
-        host => host?,
+        found => found?,
     };
-    // Only this computer says a request is about it.
-    for ask in &mut asks {
-        ask.desktop = false;
-    }
+    // A review is shown as this computer prepared it; one prepared elsewhere is decided there.
+    let store = app.state::<Arc<HostBots>>();
+    let mut asks: Vec<HostAsk> = found
+        .into_iter()
+        .filter_map(|mut ask| {
+            // Only this computer says a request is about it.
+            ask.desktop = false;
+            if ask.github_review.is_some() {
+                ask.github_review = Some(Box::new(store.review(&id, &ask.id)?));
+            }
+            Some(ask)
+        })
+        .collect();
     asks.extend(local);
     Ok(asks)
 }
@@ -1646,6 +1681,7 @@ pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, 
 #[specta::specta]
 pub async fn bots_host_decide(
     app: AppHandle,
+    catalog: State<'_, Arc<BotCatalog>>,
     id: String,
     ask: String,
     approve: bool,
@@ -1668,11 +1704,45 @@ pub async fn bots_host_decide(
         host_projects_app::changed(&app);
         return Ok(());
     }
-    let decide = || ManageRequest::Decide { ask, approve };
+    let store = Arc::clone(app.state::<Arc<HostBots>>().inner());
+    let review = store.take_review(&id, &ask).map_err(AppError::TaskFailed)?;
+    let note = match review {
+        Some(review) if approve => Some(match catalog.publish_direct(&id, review).await {
+            Ok(receipt) => format!("GitHub review posted: {}", receipt.url),
+            Err(error) => error,
+        }),
+        Some(_) => Some(REVIEW_REFUSED.to_owned()),
+        None => None,
+    };
+    let decide = || ManageRequest::Decide { ask, approve, note };
     // The host answers with nothing.
     host_bots::managed::<()>(&app, &id, decide)
         .await
-        .unwrap_or(Ok(()))
+        .unwrap_or(Ok(()))?;
+    // An approved proposal may have made or renamed a bot there.
+    if approve && let Some((_, host)) = host_bots::split(&id) {
+        let host = host.to_owned();
+        run_blocking(move || host_bots::refresh(&app, &host).map(drop)).await?;
+    }
+    Ok(())
+}
+
+/// Registers a host bot's worker folder as a checkout of this window, so its changes open here.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_worktree(
+    remote: State<'_, Arc<RemoteState>>,
+    id: String,
+    path: String,
+) -> Result<String, IpcError> {
+    let (_, host) = host_bots::split(&id).ok_or_else(|| AppError::TaskFailed(id.clone()))?;
+    let (remote, host) = (Arc::clone(remote.inner()), host.to_owned());
+    run_blocking(move || {
+        remote
+            .register_worktree(&host, path)
+            .map_err(AppError::TaskFailed)
+    })
+    .await
 }
 
 /// The projects of this computer a host's bot was let into.

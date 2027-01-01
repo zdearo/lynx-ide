@@ -11,7 +11,6 @@ pub mod bot_browser_pause;
 pub mod bot_browser_pause_store;
 pub mod bot_chat;
 pub mod bot_cli;
-mod bot_configuration;
 pub mod bot_connections;
 pub mod bot_conversation;
 pub mod bot_delete_impact;
@@ -42,12 +41,14 @@ pub mod host_channels;
 pub mod host_projects;
 pub mod host_projects_app;
 pub mod host_workers;
+pub mod lynx_machines;
 pub use lynx_core::bots::bot_private;
 pub use lynx_core::bots::{
     base_instructions, bot_execution_policy, bot_folder, bot_mcp, bot_memory, bot_memory_capture,
     bot_processes, bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models,
     command_permissions, mcp_policy, mcp_policy_store,
 };
+use lynx_core::bots::{bot_configuration, bot_self};
 pub use lynx_core::bots::{channel, channel_chat, jev_decider, jev_key, turn_note};
 pub use lynx_core::chat::conversation_key;
 pub mod core_conversation;

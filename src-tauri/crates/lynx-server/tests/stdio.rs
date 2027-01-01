@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+use lynx_core::bots::bot_configuration::ConfigurationChange;
+use lynx_core::bots::bot_delete_impact::DeleteImpact;
 use lynx_core::bots::bot_home::{
     BotHomeDocument, BotHomeFailure, BotHomeFailureKind, BotHomeFile, BotHomeIndex,
 };
@@ -1170,6 +1172,9 @@ for line in sys.stdin:
     elif "tellada" in content:
         cli("bot_list_bots", {})
         cli("bot_message", {"to": "Ada", "message": "PRIVATEHI"})
+    elif "configureme" in content:
+        cli("bot_read_self", {})
+        cli("bot_configure", {"reason": "shorter", "change": {"operation": "updateInstructions", "instructions": "Be brief."}})
     elif "tellleo" in content:
         cli("bot_list_bots", {})
         cli("bot_message", {"to": "leo", "message": "PRIVATEHI"})
@@ -3367,6 +3372,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
     let _: Value = server.rpc(manage(ManageRequest::Decide {
         ask: asks[0].id.clone(),
         approve: true,
+        note: None,
     }));
     let said = std::cell::RefCell::new(String::new());
     events_until(&mut server, &mut cursor, |update| {
@@ -3390,6 +3396,9 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         "{}",
         history.page.items
     );
+
+    let impact: DeleteImpact = server.rpc(manage(ManageRequest::Impact));
+    assert!(!impact.members.is_empty(), "{impact:?}");
 
     let grants: Vec<Value> = server.rpc(manage(ManageRequest::Revoke {
         project: "p1".into(),
@@ -3428,6 +3437,67 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
     let again: Option<String> = server.rpc(manage(ManageRequest::Identity { create: false }));
     assert!(none.is_none() && first.is_some());
     assert_eq!(first, again);
+    // A configuration is only proposed: the card applies it.
+    let session = format!("bot:{}:main", made.id);
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session,
+        text: "configureme".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup::default(),
+    }));
+    let said = text_of(&events_until(&mut server, &mut cursor, ended));
+    assert!(said.contains("bot_read_self 0"), "{said}");
+    assert!(said.contains("bot_configure 0"), "{said}");
+    let asks: Vec<HostAsk> = server.rpc(manage(ManageRequest::Asks));
+    assert_eq!(asks[0].items, ["Be brief."]);
+    let instructions = bots_dir.join(format!("bots/{}/INSTRUCTIONS.md", made.id));
+    assert_ne!(fs::read_to_string(&instructions).unwrap(), "Be brief.");
+    let _: Value = server.rpc(manage(ManageRequest::Decide {
+        ask: asks[0].id.clone(),
+        approve: true,
+        note: None,
+    }));
+    assert_eq!(
+        fs::read_to_string(&instructions).unwrap().trim(),
+        "Be brief."
+    );
+
+    // The same, proposed from the desktop by the Lynx bot and approved there.
+    let change = ConfigurationChange::UpdateInstructions {
+        instructions: "Be kind.".into(),
+    };
+    let items: Vec<String> = server.rpc(manage(ManageRequest::Prepare {
+        change: change.clone(),
+    }));
+    assert_eq!(items, ["Be kind."]);
+    let _: String = server.rpc(manage(ManageRequest::Apply { change }));
+    assert_eq!(
+        fs::read_to_string(&instructions).unwrap().trim(),
+        "Be kind."
+    );
+
+    // A review the desktop prepared waits on a card; only the desktop's answer settles it.
+    let session = format!("bot:{}:main", made.id);
+    let review = serde_json::json!({
+        "repository": "o/r", "generation": "g", "review": {
+            "number": 1, "revision": { "headSha": "a", "baseSha": "b" }, "draft": { "body": "ok" } },
+    });
+    let _: Value = server.rpc(bot(BotRequest::Tool {
+        session,
+        tool: "bot_github_prepare_review".into(),
+        arguments: serde_json::json!({ "askId": "r1", "review": review }),
+    }));
+    let asks: Vec<HostAsk> = server.rpc(manage(ManageRequest::Asks));
+    assert!(asks[0].github_review.is_some());
+    let _: Value = server.rpc(manage(ManageRequest::Decide {
+        ask: "r1".into(),
+        approve: true,
+        note: Some("GitHub review posted: url".into()),
+    }));
+    let asks: Vec<HostAsk> = server.rpc(manage(ManageRequest::Asks));
+    assert!(asks.is_empty());
 }
 
 #[test]

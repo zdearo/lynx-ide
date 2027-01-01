@@ -6,6 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use lynx_core::bots::lynx_bot;
+use lynx_server::bot_rpc::ManageRequest;
 use serde_json::{Value, json};
 
 use super::{BotTools, reason_of};
@@ -14,6 +15,7 @@ use crate::bots::bot_configuration::{self, ConfigurationChange};
 use crate::bots::bot_folder::{self, BotFace, NewBot};
 use crate::bots::channel::{self, NewChannel};
 use crate::bots::conversation_key::SessionKey;
+use crate::bots::lynx_machines::{self, Machines};
 use crate::bots::{bot_mcp, bot_skills};
 
 const CREATE: &str = "bot_create";
@@ -59,7 +61,12 @@ impl BotTools {
         }
         let answer = match tool {
             CREATE => self.create_bot(arguments),
-            INSPECT => return self.inspect(text_of(arguments, "bot")?),
+            INSPECT => {
+                return match arguments.get("bot").and_then(Value::as_str) {
+                    Some(bot) => self.inspect(bot),
+                    None => self.inspect_all(),
+                };
+            }
             ADD_SKILL => self.add_skill(arguments),
             CREATE_CHANNEL => self.create_channel(arguments),
             CHANGE => return self.propose_change(session, arguments),
@@ -90,11 +97,65 @@ impl BotTools {
                 .map(str::to_owned),
             team: None,
         };
-        let made = bot_folder::create(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        let made = match arguments.get("machine").and_then(Value::as_str) {
+            Some(machine) => self.machines()?.create(machine, bot)?,
+            None => bot_folder::create(&self.bots_dir, bot).map_err(|error| error.to_string())?,
+        };
         Ok(format!("Bot {} criado. Id: {}.", made.name, made.id))
     }
 
+    fn machines(&self) -> Result<&dyn Machines, String> {
+        self.machines
+            .as_deref()
+            .ok_or_else(|| "Só este computador alcança bots de outras máquinas.".to_owned())
+    }
+
+    /// Every bot there is: this computer's and the ones of each SSH host.
+    fn inspect_all(&self) -> Result<String, String> {
+        let local = bot_folder::list(&self.bots_dir).map_err(|error| error.to_string())?;
+        let mut all = self.machines.as_deref().map_or_else(
+            || json!({ "machines": [], "bots": [] }),
+            |machines| machines.list(),
+        );
+        if let Some(bots) = all["bots"].as_array_mut() {
+            bots.extend(
+                local
+                    .into_iter()
+                    .map(|bot| json!({ "id": bot.id, "name": bot.name })),
+            );
+        }
+        Ok(all.to_string())
+    }
+
+    /// What the host says of one of its bots, shaped like `inspect` of a local one.
+    fn inspect_remote(&self, bot: &str) -> Result<String, String> {
+        let machines = self.machines()?;
+        let detail = machines.detail(bot)?;
+        let skills = machines.manage(bot, ManageRequest::Skills)?;
+        let servers = machines.manage(bot, ManageRequest::McpServers)?;
+        let servers: Vec<&Value> = servers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|server| server.get("name"))
+            .collect();
+        Ok(json!({
+            "id": bot,
+            "name": detail.name,
+            "title": detail.title,
+            "provider": detail.provider,
+            "model": detail.model,
+            "instructions": detail.instructions,
+            "skills": skills,
+            "mcpServers": servers,
+        })
+        .to_string())
+    }
+
     fn inspect(&self, bot: &str) -> Result<String, String> {
+        if bot.contains('@') {
+            return self.inspect_remote(bot);
+        }
         let detail = bot_folder::detail(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let dir = PathBuf::from(&detail.folder);
         Ok(json!({
@@ -122,7 +183,6 @@ impl BotTools {
         if !source.is_absolute() {
             return Err("path precisa ser absoluto.".to_owned());
         }
-        let dir = bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let folders = if source.join("SKILL.md").is_file() {
             vec![source.to_owned()]
         } else {
@@ -138,8 +198,20 @@ impl BotTools {
             return Err("Nenhuma pasta com SKILL.md nesse caminho.".to_owned());
         }
         let mut refused = Vec::new();
+        let dir = match bot.contains('@') {
+            true => None,
+            false => Some(
+                bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?,
+            ),
+        };
         for folder in &folders {
-            if let Err(error) = bot_skills::add(&dir, folder) {
+            let added = match &dir {
+                Some(dir) => bot_skills::add(dir, folder)
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+                None => lynx_machines::install_skill(self.machines()?, bot, folder),
+            };
+            if let Err(error) = added {
                 let name = folder.file_name().unwrap_or_default().to_string_lossy();
                 refused.push(format!("{name}: {error}"));
             }
@@ -158,8 +230,15 @@ impl BotTools {
             return self.copy_skills(text_of(arguments, "bot")?, Path::new(path));
         }
         let bot = text_of(arguments, "bot")?;
-        let dir = bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let name = text_of(arguments, "name")?;
+        // A host's bot gets the skill written here and copied there.
+        let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let remote = bot.contains('@');
+        let dir = if remote {
+            staging.path().to_owned()
+        } else {
+            bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?
+        };
         bot_configuration::write_skill(
             &dir,
             name,
@@ -168,6 +247,10 @@ impl BotTools {
             false,
         )
         .map_err(|error| error.to_string())?;
+        if remote {
+            let written = dir.join(".claude").join("skills").join(name);
+            lynx_machines::install_skill(self.machines()?, bot, &written)?;
+        }
         Ok(format!("Skill {name} criada no bot {bot}."))
     }
 
@@ -180,6 +263,12 @@ impl BotTools {
             name: text_of(arguments, "name")?.to_owned(),
             members,
         };
+        if let Some(made) = match self.machines.as_deref() {
+            Some(machines) => machines.create_channel(&channel)?,
+            None => None,
+        } {
+            return Ok(format!("Canal {made} criado."));
+        }
         let channels_dir = self
             .bots_dir
             .parent()
@@ -188,7 +277,7 @@ impl BotTools {
         fs::create_dir_all(&channels_dir).map_err(|error| error.to_string())?;
         let made = channel::create(
             &channels_dir,
-            &|bot| super::bot_folder::BotFolder::existing(&self.bots_dir, bot).is_ok(),
+            &|bot| bot_folder::BotFolder::existing(&self.bots_dir, bot).is_ok(),
             channel,
         )
         .map_err(|error| error.to_string())?;
@@ -202,6 +291,9 @@ impl BotTools {
             .ok_or("Informe a mudança em change.")?;
         let change =
             serde_json::from_value(input.clone()).map_err(|_| bot_configuration::INVALID_CHANGE)?;
+        if bot.contains('@') {
+            return self.propose_on_host(session, arguments, bot, change);
+        }
         self.propose(
             session,
             arguments,
@@ -210,6 +302,41 @@ impl BotTools {
                 change: Box::new(change),
             },
         )
+    }
+
+    /// The host checks a change to its own bot; the card waits here, with the Lynx bot.
+    fn propose_on_host(
+        &self,
+        session: &SessionKey,
+        arguments: &Value,
+        bot: String,
+        change: ConfigurationChange,
+    ) -> Result<String, String> {
+        if matches!(change, ConfigurationChange::AddSkill { .. }) {
+            return Err("Para um bot de outra máquina, use bot_add_skill com path.".to_owned());
+        }
+        let reason = reason_of(arguments)?;
+        let machines = self.machines()?;
+        let name = machines.detail(&bot)?.name;
+        let prepared = machines.manage(
+            &bot,
+            ManageRequest::Prepare {
+                change: change.clone(),
+            },
+        )?;
+        let mut items: Vec<String> =
+            serde_json::from_value(prepared).map_err(|error| error.to_string())?;
+        items.insert(0, format!("Bot: {name}"));
+        let request = AccessRequest {
+            kind: RequestKind::Configuration,
+            items,
+            configuration: Some(ConfigurationChange::ForBot {
+                bot,
+                change: Box::new(change),
+            }),
+            ..AccessRequest::default()
+        };
+        self.ask(session, request, &reason, "alteração proposta")
     }
 
     fn propose_setting(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
@@ -267,14 +394,14 @@ pub(super) fn definitions() -> Vec<Value> {
     vec![
         tool(
             CREATE,
-            "Create a bot right away. Instructions are Markdown, up to 24000 characters.",
+            "Create a bot right away, on this computer or on an SSH host (machine: its name or id from bot_inspect). Instructions are Markdown, up to 24000 characters.",
             &["name", "instructions"],
-            json!({ "name": string, "instructions": string, "model": string, "face": face }),
+            json!({ "name": string, "instructions": string, "model": string, "face": face, "machine": string }),
         ),
         tool(
             INSPECT,
-            "Read another bot: profile, model, face, instructions, skills and MCP server names.",
-            &["bot"],
+            "Read another bot: profile, model, face, instructions, skills and MCP server names. Without bot, list the machines and every bot on them; a bot of another machine is <bot>@<machine>.",
+            &[],
             json!({ "bot": string }),
         ),
         tool(

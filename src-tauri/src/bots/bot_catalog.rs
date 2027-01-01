@@ -25,6 +25,7 @@ use super::bot_connections::{
 };
 use super::bot_folder::{self, BotFolder};
 use super::catalog_mcp_oauth::{self as oauth, CatalogApp, OAuthGrant};
+pub use lynx_core::bots::bot_github_review::PreparedGitHubReview;
 use lynx_github::broker_client::{BrokerClient, FilePage, Login, RepoSelection, Review};
 use lynx_github::catalog_github::{
     GitHubClient, GitHubCredentials, GitHubRepository, RefreshError as GitHubRefreshError,
@@ -261,16 +262,6 @@ impl OfficialScope {
             client.revoke(&self.token).await;
         }
     }
-}
-
-/// The exact review shown in the one-shot owner's approval card. `generation` is an opaque
-/// identifier, never a bearer credential. Re-linking invalidates a prepared review.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PreparedGitHubReview {
-    pub repository: String,
-    pub generation: String,
-    pub review: Review,
 }
 
 impl ScopedRepository {

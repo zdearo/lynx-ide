@@ -104,11 +104,15 @@ Bots created from another computer show up once this one connects to the same ho
 
 **Projects on the host.** Before delegating into a project or attaching its files, the bot asks for access to it; the card shows in the conversation and, once approved, the bot goes on by itself. You take access back in the bot's settings, under **Projects**. With access, it can also attach to the chat a PNG that already exists in the project (up to 4 MiB).
 
+The Lynx bot of this computer sees the bots of every machine, creates bots and channels on a host and proposes changes to them, with the card here.
+
+**Configuration.** Like a local bot, it reads its own settings, adjusts its instructions and profile without widening its access, and proposes skills, MCP servers or a new bot on the same host. The proposal shows as a card in the conversation and only takes effect once you approve it.
+
 **Background commands.** The bot can leave a command running on the host, such as a development server, and stop it later. The command goes on with Lynx closed and, when it ends, the bot gets the end of its output and answers in the same conversation. As in a chat on this computer, no pattern needs to be allowed. Commands do not get the bot's keys.
 
 **Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
 
-**Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. Publishing a PR review is not available to host bots yet.
+**Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. A PR review the bot proposes shows as a card in the conversation and is posted only when you click, with the account on this computer.
 
 For now a bot on a host has no notices while Lynx is closed. Triggers work, except changing code (see [Triggers](triggers.md)).
 

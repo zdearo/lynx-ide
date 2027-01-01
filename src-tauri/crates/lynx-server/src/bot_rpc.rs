@@ -1,7 +1,9 @@
 //! What the desktop asks of the bots that live on this host, and what they answer.
 
+use lynx_core::bots::bot_configuration::ConfigurationChange;
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
+use lynx_core::bots::bot_github_review::PreparedGitHubReview;
 use lynx_core::bots::bot_home::BotHomeFile;
 use lynx_core::bots::bot_move::MoveRequest;
 use lynx_core::bots::bot_skills::SkillPackage;
@@ -173,6 +175,8 @@ impl BotRequest {
                         | ManageRequest::McpProbe { .. }
                         | ManageRequest::Identity { create: false }
                         | ManageRequest::Grants
+                        | ManageRequest::Impact
+                        | ManageRequest::Prepare { .. }
                         | ManageRequest::DefaultProject
                         | ManageRequest::Asks
                         | ManageRequest::Secrets
@@ -363,7 +367,17 @@ pub enum ManageRequest {
         create: bool,
     },
     Grants,
+    /// What deleting the bot takes with it.
+    Impact,
     DefaultProject,
+    /// What the card of a change proposed from the desktop shows; nothing is written.
+    Prepare {
+        change: ConfigurationChange,
+    },
+    /// A change the person approved on the desktop.
+    Apply {
+        change: ConfigurationChange,
+    },
     /// One of the projects the bot was given, or none.
     SetDefaultProject {
         project: Option<String>,
@@ -388,6 +402,9 @@ pub enum ManageRequest {
     Decide {
         ask: String,
         approve: bool,
+        /// What the desktop did about it, told to the bot in place of the daemon's own note.
+        #[serde(default)]
+        note: Option<String>,
     },
 }
 
@@ -404,6 +421,14 @@ pub struct HostAsk {
     /// Of a project of the desktop, which decides it: the host never sets it.
     #[serde(default)]
     pub desktop: bool,
+    /// A `bot_configure` proposal instead of a project, with what its card shows.
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub configuration: Option<ConfigurationChange>,
+    /// A review the desktop prepared; the desktop shows its own copy and is who posts it.
+    #[serde(default)]
+    pub github_review: Option<Box<PreparedGitHubReview>>,
 }
 
 /// What the desktop knows about this host and the bots on it need to delegate work.

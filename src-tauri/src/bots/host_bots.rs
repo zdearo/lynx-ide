@@ -686,14 +686,29 @@ pub fn history(
         session: session.to_owned(),
         before,
     };
-    let mut history: HostHistory = call(app, host, request)?;
+    let mut history: HostHistory = match call(app, host, request) {
+        Ok(history) => history,
+        Err(error) => {
+            // Out of reach, what waits for it still shows.
+            emit_queue(app, &shown(host, session), Vec::new(), None);
+            return Err(error);
+        }
+    };
     host_workers::show(app, host, &mut history)?;
     history.page.items = host_channels::shown_items(host, history.page.items);
+    let name = shown(host, session);
+    let bridge = app.state::<Arc<host_bridge::HostBridge>>();
+    let local = app.state::<Arc<ChatHistory>>().workers(&name)?;
+    let local = local
+        .into_iter()
+        .map(|worker| {
+            let began = bridge.card(&worker);
+            (worker, began)
+        })
+        .collect();
+    history.page.items = host_workers::with_local(&history.page.items, local, before.is_none())
+        .map_err(|error| AppError::TaskFailed(error.to_string()))?;
     if before.is_none() {
-        let name = shown(host, session);
-        let local = app.state::<Arc<ChatHistory>>().workers(&name)?;
-        history.page.items = host_workers::with_local(&history.page.items, local)
-            .map_err(|error| AppError::TaskFailed(error.to_string()))?;
         emit_queue(app, &name, history.queue, None);
         for event in history.pending {
             emit(
@@ -756,18 +771,20 @@ pub fn act_following(
     Ok(())
 }
 
-fn emit(app: &AppHandle, event: ChatSessionEvent) {
+pub(crate) fn emit(app: &AppHandle, event: ChatSessionEvent) {
     if let Err(error) = event.emit(app) {
         log::error!("could not send a chat event: {error}");
     }
 }
 
-fn emit_queue(
+/// The host's queue of a conversation, with what still waits here for it.
+pub(crate) fn emit_queue(
     app: &AppHandle,
     session: &str,
-    queue: Vec<lynx_core::chat::chat_queue::QueuedMessage>,
+    mut queue: Vec<lynx_core::chat::chat_queue::QueuedMessage>,
     sent: Option<lynx_core::chat::chat_dispatch::PromptText>,
 ) {
+    queue.extend(app.state::<Arc<host_bridge::HostBridge>>().waiting(session));
     let event = ChatQueueEvent {
         session: session.to_owned(),
         queue,

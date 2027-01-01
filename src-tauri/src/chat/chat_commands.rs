@@ -28,7 +28,6 @@ use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
 use crate::bots::host_bridge;
-use crate::bots::host_channels;
 use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
@@ -96,7 +95,10 @@ impl ChatHost for AppChatHost {
         }
     }
 
-    fn queue(&self, session: &str, queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+    fn queue(&self, session: &str, mut queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+        if let Some(bridge) = self.0.try_state::<Arc<host_bridge::HostBridge>>() {
+            queue.extend(bridge.waiting(session));
+        }
         let event = ChatQueueEvent {
             session: session.to_owned(),
             queue,
@@ -165,6 +167,7 @@ impl ChatHost for AppChatHost {
     }
 
     fn worker_started(&self, started: WorkerStarted) {
+        host_workers::anchor(&self.0, &started.parent, &started.session);
         if let Err(error) = ChatWorkerStarted(started).emit(&self.0) {
             log::error!("could not show a worker: {error}");
         }
@@ -301,6 +304,23 @@ fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, A
     let target = parent.is_some().then(|| session.to_owned());
     keep_and_send(app, owner, &worktree, &endpoint, seq, target, action)?;
     Ok(true)
+}
+
+/// A member left the team: the folders its workers' conversations have on a host go. What was
+/// said stays here, and a later message starts the folder again.
+pub fn close_member_on_host(app: &AppHandle, member: &str) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let close = || -> Result<(), AppError> {
+        for worker in history.database().member_chats(member)? {
+            if runs_own_on_host(app, &worker)? {
+                forward(app, &worker, ChatAction::Close)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = close() {
+        log::info!("could not close a member's workers on their host: {error}");
+    }
 }
 
 /// Lists a conversation a host started on its own and follows it from its first record.
@@ -523,6 +543,11 @@ pub fn enqueue(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(),
     Ok(dispatcher(app).enqueue(session, message)?)
 }
 
+/// Says again what waits for a conversation.
+pub fn announce_queue(app: &AppHandle, session: &str) {
+    dispatcher(app).announce_queue(session, None);
+}
+
 /// Queues what workers reported, with the agent and model the conversation already uses.
 pub fn submit_report(
     app: &AppHandle,
@@ -608,28 +633,14 @@ pub async fn chat_send(
                 text: message.text,
                 images: message.images,
                 capture: app.state::<Arc<ConfigStore>>().config().bots.memory.capture,
-                setup: lynx_server::bot_rpc::HostSetup {
-                    orchestration: app
-                        .state::<Arc<ConfigStore>>()
-                        .config()
-                        .orchestration
-                        .enabled,
-                    projects: app
-                        .state::<Arc<crate::remote::RemoteState>>()
-                        .projects_on(&host)
-                        .map_err(AppError::TaskFailed)?,
-                    peers: host_bridge::peers(&app, &host),
-                    desktop_projects: crate::bots::host_projects_app::projects(&app),
-                    desktop_accounts: host_bridge::accounts(&app, &host),
-                },
+                setup: host_bridge::host_setup(&app, &host).map_err(AppError::TaskFailed)?,
             };
-            host_channels::before_send(&app, &host, &session)?;
-            if let Some(bot) = lynx_core::chat::conversation_key::bot_of_session(&session) {
-                bot_private_app::person_spoke(&app, &[&format!("{bot}@{host}")]);
+            let failed = AppError::TaskFailed;
+            if let Some(request) =
+                host_bridge::hold_message(&app, &host, &message_session, request).map_err(failed)?
+            {
+                host_bridge::send_message(&app, &host, &session, request).map_err(failed)?;
             }
-            host_bots::act(&app, &host, &session, request)?;
-            // What the person says lets a pair that hit its limit talk again.
-            host_bots::private_changed(&app);
             return Ok(());
         }
         if let Some(id) = channel {
@@ -659,6 +670,9 @@ pub async fn chat_send(
 #[specta::specta]
 pub async fn chat_unqueue(app: AppHandle, session: String, message: u32) -> Result<(), IpcError> {
     run_blocking(move || {
+        if host_bridge::unhold(&app, &session, message) {
+            return Ok(());
+        }
         if let Some((host, session)) = host_bots::route(&session) {
             let request = BotRequest::Unqueue {
                 session: session.clone(),

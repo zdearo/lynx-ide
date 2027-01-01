@@ -917,6 +917,15 @@ impl Database {
             .optional()?)
     }
 
+    /// Every worker conversation a member had, in any conversation.
+    pub fn member_chats(&self, member: &str) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement =
+            connection.prepare("SELECT id FROM chats WHERE member = ?1 AND parent IS NOT NULL")?;
+        let found = statement.query_map([member], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// The agent and model of the latest worker conversation a member had.
     pub fn chat_member_launch(
         &self,
@@ -1024,6 +1033,7 @@ fn queued(connection: &Connection) -> Result<HashMap<String, Vec<QueuedMessage>>
     while let Some(row) = rows.next()? {
         if let Ok(message) = serde_json::from_str::<Outgoing>(&row.get::<_, String>(2)?) {
             found.entry(row.get(0)?).or_default().push(QueuedMessage {
+                held: false,
                 id: row.get(1)?,
                 text: message.text,
                 images: message.images,

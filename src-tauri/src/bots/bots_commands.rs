@@ -2097,11 +2097,13 @@ pub async fn channels_open_chat(
         }
         channel_turns::import(&app, &id)?;
         let mut queued = history.database().queued_chat_messages()?;
-        Ok::<_, AppError>(
-            queued
-                .remove(&channel_turns::conversation_of(&id))
-                .unwrap_or_default(),
-        )
+        let conversation = channel_turns::conversation_of(&id);
+        let mut waiting = queued.remove(&conversation).unwrap_or_default();
+        waiting.extend(
+            app.state::<Arc<host_bridge::HostBridge>>()
+                .waiting(&conversation),
+        );
+        Ok::<_, AppError>(waiting)
     })
     .await
 }
@@ -2410,7 +2412,9 @@ mod tests {
         fn output(&self, _session: &str) -> String {
             String::new()
         }
-        fn stop(&self, _session: &str) {}
+        fn stop(&self, _session: &str) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     /// The team as the app builds it: a bot joins only while its folder is under `bots`.

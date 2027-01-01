@@ -1234,6 +1234,16 @@ impl TerminalManager {
         }
     }
 
+    /// Whether the host of an SSH session whose connection ended may still run it: it says so, or
+    /// cannot be asked.
+    pub fn host_may_hold(&self, id: &str) -> bool {
+        let session = self.sessions().get(id).cloned();
+        session
+            .as_ref()
+            .and_then(|session| session.ssh_target())
+            .is_some_and(|ssh| ssh.exists(id).unwrap_or(true))
+    }
+
     pub fn list(&self) -> Vec<TerminalInfo> {
         let sessions = self.sessions();
         let mut infos: Vec<TerminalInfo> = sessions

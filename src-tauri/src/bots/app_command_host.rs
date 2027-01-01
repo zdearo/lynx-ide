@@ -5,6 +5,7 @@ use std::path::Path;
 use tauri::{AppHandle, Manager};
 
 use super::bot_processes::CommandHost;
+use crate::terminal::TerminalError;
 use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
 use lynx_core::process::visible_text;
@@ -32,9 +33,11 @@ impl CommandHost for AppCommandHost {
     }
 
     fn running(&self, session: &str) -> bool {
-        self.terminals()
-            .info(session)
-            .is_ok_and(|info| info.running)
+        let terminals = self.terminals();
+        terminals.info(session).is_ok_and(|info| {
+            // A lost connection ends nothing: the host keeps the command.
+            info.running || (info.restorable && terminals.host_may_hold(session))
+        })
     }
 
     fn output(&self, session: &str) -> String {
@@ -44,7 +47,10 @@ impl CommandHost for AppCommandHost {
             .unwrap_or_default()
     }
 
-    fn stop(&self, session: &str) {
-        let _ = self.terminals().close(session);
+    fn stop(&self, session: &str) -> Result<(), String> {
+        match self.terminals().close(session) {
+            Ok(()) | Err(TerminalError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }

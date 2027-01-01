@@ -94,6 +94,8 @@ Triggers of a ChatGPT or OpenCode bot only report what arrived, with no tools.
 
 With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the chosen engine (Claude Code, Codex or OpenCode), installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**. Its requests are also answered in the **Inbox** detail, and an attached text file is copied to the host.
 
+If the bot's machine does not answer, what you write waits in that conversation's queue as **Waiting for its machine** and goes out by itself when it is back, also after closing Lynx; **×** gives it up. The turn of one of its bots in a channel kept here waits the same way.
+
 A bot on a host has several conversations (the **Conversations** button, as on a local bot), automatic memory (following this computer's setting) and editable settings: name, description, instructions, model, team and memory. The engine and the model come from what the host has installed. The list shows the last message of each one.
 
 Bots created from another computer show up once this one connects to the same host.

@@ -48,6 +48,7 @@ use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::reports::ReportSource;
 use super::service::Orchestration;
 use super::service::{ChatWorker, FirstPrompt, WorkerHost, quote_for_shell};
+use crate::chat::chat_commands;
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatAgent;
 use crate::chat::worker_runs::{self, WorkerRuns, WorkerSpec};
@@ -479,6 +480,10 @@ impl WorkerHost for AppWorkers {
         }
     }
 
+    fn member_left(&self, member: &str) {
+        chat_commands::close_member_on_host(&self.app, member);
+    }
+
     fn forget_browser_session(&self, session: &str) {
         forget_browser_session(&self.app, session);
     }
@@ -611,13 +616,15 @@ impl WorkerHost for AppWorkers {
     }
     fn last_used(&self, worktree: &str) -> Option<(HarnessId, Option<String>)> {
         let workspace = self.app.state::<WorkspaceService>();
-        let project = workspace.repo_id_of_worktree(worktree)?;
+        let remote = self.app.try_state::<Arc<RemoteState>>();
+        // The identity Projects shows, which covers SSH folders as much as local ones.
+        let project_of = |folder: &str| {
+            let remote = remote.as_ref().map(|state| state.inner().as_ref());
+            workspace.role_project_id(remote, folder).ok().flatten()
+        };
         let history = self.app.try_state::<Arc<ChatHistory>>()?;
         let picks = history.database().chat_picks().ok()?;
-        picks
-            .into_iter()
-            .filter(|(folder, ..)| workspace.repo_id_of_worktree(folder).as_ref() == Some(&project))
-            .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+        last_pick(picks, worktree, project_of)
     }
 
     fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
@@ -745,6 +752,25 @@ impl WorkerHost for AppWorkers {
     }
 }
 
+/// The agent and model of the newest conversation of `worktree`'s project. `picks` come newest first.
+fn last_pick(
+    picks: Vec<(String, String, Option<String>)>,
+    worktree: &str,
+    project_of: impl Fn(&str) -> Option<String>,
+) -> Option<(HarnessId, Option<String>)> {
+    let project = project_of(worktree)?;
+    let mut seen = HashMap::new();
+    picks
+        .into_iter()
+        .filter(|(folder, ..)| {
+            let found = seen
+                .entry(folder.clone())
+                .or_insert_with(|| project_of(folder));
+            found.as_ref() == Some(&project)
+        })
+        .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+}
+
 fn forget_browser_session(app: &AppHandle, session: &str) {
     if let Some(browser) = app.try_state::<Arc<BrowserService>>() {
         browser.forget_session(session);
@@ -855,9 +881,29 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{drawn_at_least, first_prompt_for};
+    use super::{HarnessId, drawn_at_least, first_prompt_for, last_pick};
     use crate::git::test_repository::{TestRepository, commit_file_in};
     use lynx_core::git::land::land_branch;
+
+    #[test]
+    fn a_worker_takes_the_last_agent_of_its_project_in_an_ssh_folder_too() {
+        let pick = |folder: &str, agent: &str| (folder.to_owned(), agent.to_owned(), None);
+        let picks = vec![
+            pick("/other", "claude"),
+            pick("lynx-ssh://b", "codex"),
+            pick("lynx-ssh://a", "opencode"),
+        ];
+        // One project in two SSH folders, as Projects shows it.
+        let project_of = |folder: &str| {
+            Some(if folder.starts_with("lynx-ssh:") {
+                "site".to_owned()
+            } else {
+                folder.to_owned()
+            })
+        };
+        let last = last_pick(picks, "lynx-ssh://a", project_of);
+        assert_eq!(last, Some((HarnessId::Codex, None)));
+    }
 
     #[test]
     fn a_prompt_is_drawn_once_when_the_shell_reads_the_file_and_twice_when_the_line_echoes_it() {

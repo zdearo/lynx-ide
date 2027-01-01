@@ -1242,6 +1242,30 @@ for line in sys.stdin:
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": "s1"})
 "#;
 
+/// A port for a webhook receiver, below the range the system hands to outgoing connections:
+/// one from there can be taken again before the daemon binds it.
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 900) as u16 * 10;
+    loop {
+        let port = base + NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// Waiting up to here leaves no turn's end unread, which would end the next wait before its answer.
+fn turn_ended(update: &HostUpdate) -> bool {
+    matches!(
+        update,
+        HostUpdate::Event {
+            event: ChatEvent::TurnEnded { .. }
+        }
+    )
+}
+
 struct RetireBots(tempfile::TempDir, tempfile::TempDir);
 
 impl Drop for RetireBots {
@@ -1544,15 +1568,7 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
     // Two hosts on one test machine: each needs a webhook port of its own.
-    let free_port = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-            .to_string()
-    };
-    let (port, second_port) = (free_port(), free_port());
+    let (port, second_port) = (free_port().to_string(), free_port().to_string());
     let machine = || {
         let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let home = guard.1.path().to_owned();
@@ -1835,7 +1851,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         {
             said.borrow_mut().push_str(text);
         }
-        said.borrow().contains("the report arrived")
+        said.borrow().contains("the report arrived") && turn_ended(update)
     });
     let said = text_of(&seen);
     assert!(said.contains("lynx_member_add 0"), "{said}");
@@ -1976,7 +1992,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         {
             said.borrow_mut().push_str(text);
         }
-        said.borrow().contains("the worker was answered")
+        said.borrow().contains("the worker was answered") && turn_ended(update)
     });
     assert!(
         said.borrow().contains("PERMITDONE allow allow"),
@@ -2074,7 +2090,7 @@ fn bots_of_a_host_write_to_each_other_in_private() {
         {
             said.borrow_mut().push_str(text);
         }
-        said.borrow().contains("private answer got")
+        said.borrow().contains("private answer got") && turn_ended(update)
     });
     assert!(said.borrow().contains("bot_message 0"), "{}", said.borrow());
     assert!(seen.iter().any(|update| matches!(
@@ -3267,11 +3283,7 @@ fn a_hosts_trigger_waits_for_the_desktops_accounts_and_changes_code_in_a_convers
             .unwrap();
         assert!(done.success(), "git {args:?}");
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let mut server = Server::start_configured(journal, Some(home), |command| {
         command
             .env("SHELL", "/bin/sh")
@@ -3563,6 +3575,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         approve: true,
         note: None,
     }));
+    // Up to the end of that turn: one left unread would end the next wait before its answer.
     let said = std::cell::RefCell::new(String::new());
     events_until(&mut server, &mut cursor, |update| {
         if let HostUpdate::Event {
@@ -3571,7 +3584,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         {
             said.borrow_mut().push_str(text);
         }
-        said.borrow().contains("done looking")
+        said.borrow().contains("done looking") && ended(update)
     });
     let said = said.into_inner();
     assert!(said.contains("bot_attach_image 0"), "{said}");

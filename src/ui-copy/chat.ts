@@ -24,6 +24,7 @@ export const chatCopy = {
     composerPlaceholder: "Ask for a change…",
     send: "Send",
     queued: "Waiting to be sent",
+    waitingMachine: "Waiting for its machine",
     files: "Files",
     imageTitle: "Image",
     attach: "Attach images or files",

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { commands, type BotMcpServer } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
+import { isHostBot } from "@/bots/bots-store";
 import { McpServerDialog } from "@/bots/McpServerDialog";
 import { botToolsIpc, type McpProbe } from "@/bots/tools/bot-tools-ipc";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -178,7 +179,8 @@ function Connections({ botId }: { botId: string }) {
                 <XIcon />
               </TooltipIconButton>
             </div>
-            {testActions(server)}
+            {/* The test runs on this computer, not on the bot's host. */}
+            {!isHostBot(botId) && testActions(server)}
           </li>
         ))}
       </ul>

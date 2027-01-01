@@ -6,12 +6,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use specta::Type;
 
-use super::mcp_policy::{Policy, Protection, rules_from_json, rules_to_json};
+use super::bot_mcp;
+use super::mcp_policy::{Policy, Protection, RuleError, rules_from_json, rules_to_json};
 use crate::private_file;
 
 /// The file's name, beside the bots folder in Lynx's data.
@@ -110,6 +113,88 @@ fn to_json(rules: &Rules) -> Value {
         all.insert(bot.clone(), rules_to_json(bot_rules));
     }
     Value::Object(all)
+}
+
+/// How a server's tools are protected, as the screen chooses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleMode {
+    None,
+    All,
+    Tools,
+}
+
+/// One of a bot's servers with its rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRule {
+    pub server: String,
+    pub mode: RuleMode,
+    pub tools: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServerRuleError {
+    #[error("the bot has no MCP server named {0}")]
+    UnknownServer(String),
+    #[error("the bot's MCP servers could not be read")]
+    Servers,
+    #[error(transparent)]
+    Rule(#[from] RuleError),
+    #[error(transparent)]
+    Store(#[from] PolicyStoreError),
+}
+
+impl McpPolicyStore {
+    /// The servers of the bot in `bot_dir`, each with its rule, by name.
+    pub fn server_rules(
+        &self,
+        bot_dir: &Path,
+        bot: &str,
+    ) -> Result<Vec<ServerRule>, ServerRuleError> {
+        let servers = bot_mcp::list(bot_dir).map_err(|_| ServerRuleError::Servers)?;
+        let rules = self.rules_of(bot)?;
+        Ok(servers
+            .into_iter()
+            .map(|server| {
+                let (mode, tools) = match rules.get(&server.name) {
+                    Some(Protection::All) => (RuleMode::All, Vec::new()),
+                    Some(Protection::Tools(tools)) => {
+                        (RuleMode::Tools, tools.iter().cloned().collect())
+                    }
+                    Some(Protection::Trusted) | None => (RuleMode::None, Vec::new()),
+                };
+                ServerRule {
+                    server: server.name,
+                    mode,
+                    tools,
+                }
+            })
+            .collect())
+    }
+
+    /// Sets one server's rule. The server must exist, and tool names are checked where the rule is
+    /// made. Calls already running keep the rules they started with; the next turn reads the change.
+    pub fn set_server_rule(
+        &self,
+        bot_dir: &Path,
+        bot: &str,
+        server: &str,
+        mode: RuleMode,
+        tools: &[String],
+    ) -> Result<Vec<ServerRule>, ServerRuleError> {
+        let known = bot_mcp::list(bot_dir).map_err(|_| ServerRuleError::Servers)?;
+        if !known.iter().any(|candidate| candidate.name == server) {
+            return Err(ServerRuleError::UnknownServer(server.to_owned()));
+        }
+        let protection = match mode {
+            RuleMode::None => Protection::Trusted,
+            RuleMode::All => Protection::All,
+            RuleMode::Tools => Protection::tools(tools)?,
+        };
+        self.set_protection(bot, server, protection)?;
+        self.server_rules(bot_dir, bot)
+    }
 }
 
 #[cfg(test)]

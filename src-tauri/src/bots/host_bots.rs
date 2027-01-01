@@ -14,7 +14,7 @@ use lynx_core::bots::bot_triggers::{BotTriggerView, HeldTrigger, TriggerRequest}
 use lynx_core::private_file;
 use lynx_server::bot_rpc::{
     BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostThread,
-    HostUpdate,
+    HostUpdate, ManageRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,8 +26,9 @@ use super::bot_folder::{BotDetail, BotSummary, NewBot};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bots_events::RemoteChatReset;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
-use crate::error::AppError;
+use crate::error::{AppError, IpcError};
 use crate::persistence::{ChatActivity, ChatPage};
+use crate::process::blocking_task::run_blocking;
 use crate::remote::RemoteState;
 use crate::unix_secs::UnixSecs;
 
@@ -116,6 +117,24 @@ fn call<T: serde::de::DeserializeOwned>(
     app.state::<Arc<RemoteState>>()
         .bot_call(host, request)
         .map_err(AppError::TaskFailed)
+}
+
+/// Answers a command about `<bot>@<host>` on its host; None for a bot of this computer.
+pub async fn managed<T>(
+    app: &AppHandle,
+    id: &str,
+    request: impl FnOnce() -> ManageRequest,
+) -> Option<Result<T, IpcError>>
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+{
+    let (bot, host) = split(id)?;
+    let (app, host) = (app.clone(), host.to_owned());
+    let request = BotRequest::Manage {
+        id: bot.to_owned(),
+        request: request(),
+    };
+    Some(run_blocking(move || call(&app, &host, request)).await)
 }
 
 /// As the list shows it: its machine where a bot of this one shows its team.

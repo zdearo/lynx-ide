@@ -1,0 +1,71 @@
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+
+import { commands, type HostAsk } from "@/bindings";
+import { AccessRequestCard } from "@/bots/AccessRequestCard";
+import { useChatStore } from "@/chat/chat-store";
+import { errorMessage } from "@/lib/error-message";
+import { unwrap } from "@/lib/ipc-result";
+import { copy } from "@/ui-copy";
+
+/** What a bot of a host asked for in this conversation, over the composer. */
+export function HostAsks({ bot, chat }: { bot: string; chat: string }) {
+  const [asks, setAsks] = useState<HostAsk[]>([]);
+  const [deciding, setDeciding] = useState<string | null>(null);
+  // A request is made by a tool call, so the conversation moves when one appears.
+  const moved = useChatStore((state) => {
+    const transcript = state.transcripts[chat];
+    return `${transcript?.busy} ${transcript?.items.length}`;
+  });
+  // The host names the conversation without its own id.
+  const thread = chat.slice(chat.lastIndexOf(":") + 1);
+
+  useEffect(() => {
+    let current = true;
+    unwrap(commands.botsHostAsks(bot))
+      .then((found) => {
+        if (current)
+          setAsks(found.filter((ask) => ask.session.endsWith(`:${thread}`)));
+      })
+      // Out of reach: the machine strip already says so.
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [bot, thread, moved]);
+
+  async function decide(ask: HostAsk, approve: boolean) {
+    setDeciding(ask.id);
+    try {
+      await unwrap(commands.botsHostDecide(bot, ask.id, approve));
+      setAsks((found) => found.filter((one) => one.id !== ask.id));
+    } catch (error) {
+      toast.error(copy.bots.access.failed, {
+        description: errorMessage(error),
+      });
+    } finally {
+      setDeciding(null);
+    }
+  }
+
+  if (asks.length === 0) return null;
+  return (
+    <div className="mx-auto grid max-h-[50%] w-full max-w-4xl shrink-0 grid-cols-1 gap-2 overflow-y-auto px-4">
+      {asks.map((ask) => (
+        <AccessRequestCard
+          key={ask.id}
+          request={{
+            kind: "project",
+            items: [ask.projectName],
+            repoId: ask.projectId,
+            state: "pending",
+            configuration: null,
+          }}
+          reason={ask.reason}
+          busy={deciding === ask.id}
+          onDecide={(approve) => void decide(ask, approve)}
+        />
+      ))}
+    </div>
+  );
+}

@@ -3,6 +3,7 @@
 //! and keeps what happened in a numbered log the desktop reads from where it stopped.
 
 mod host_log;
+mod manage;
 mod memory_capture;
 mod triggers;
 mod workers;
@@ -18,12 +19,14 @@ use std::time::{Duration, Instant};
 use lynx_core::agents::hook_hub::HookHub;
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_move::{self, BotMoves, MoveRequest};
+use lynx_core::bots::bot_profile::BotTools;
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::mcp_policy_store::{self, McpPolicyStore};
 use lynx_core::bots::{bot_folder, bot_memory, bot_profile};
 use lynx_core::chat::chat_dispatch::ChatDispatch;
 use lynx_core::chat::chat_history::ChatHistory;
 use lynx_core::chat::chat_queue::Outgoing;
-use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
+use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice, ChatSessions, Opener};
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, ChatMode, PromptImage};
 use lynx_core::private_file;
@@ -219,8 +222,45 @@ fn login_path() -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The workers' tools, with the skill also telling of what `--cli` answers beside them.
+struct HostBotTools(workers::Tools);
+
+impl BotTools for HostBotTools {
+    fn executable(&self) -> &Path {
+        self.0.executable()
+    }
+
+    fn session_env(&self, session: &str) -> Vec<(String, String)> {
+        self.0.session_env(session)
+    }
+
+    fn opener(&self, session: &str) -> Opener {
+        self.0.opener(session)
+    }
+
+    fn skill(&self, session: &SessionKey) -> String {
+        // shortcut: the base skill still says there is no browser or access request; fold these
+        // tools into its catalog once `workers.rs` is free to change.
+        let skill = self.0.skill(session).replace(
+            "e não há navegador, emulador, terminais nem pedidos de acesso",
+            "e não há emulador nem terminais",
+        );
+        let definitions: String = crate::bot_tools::definitions()
+            .iter()
+            .map(|tool| format!("{tool}\n"))
+            .collect();
+        format!(
+            "{skill}\n## Navegador, acesso e imagens\n\n{}\n\n```json\n{definitions}```\n",
+            crate::bot_tools::INSTRUCTIONS
+        )
+    }
+}
+
 pub(crate) struct Daemon {
     bots: PathBuf,
+    rules: Arc<McpPolicyStore>,
+    /// Held while the waiting requests are changed.
+    asking: Mutex<()>,
     pub(crate) chat: ChatDispatch,
     /// What the shells of every agent here reach with `--cli`.
     pub(crate) hub: HookHub,
@@ -287,19 +327,23 @@ impl Daemon {
             .unwrap_or_default();
         let folders = bots.clone();
         let tools = workers::Tools::start(dir)?;
-        let bridge = tools.clone();
+        let bridge = HostBotTools(tools.clone());
+        let rules = Arc::new(McpPolicyStore::new(dir.join(mcp_policy_store::FILE_NAME)));
+        let policy = rules.clone();
         let capture = Capture::new(home.clone(), path_of_login.clone());
         let triggers = triggers::Triggers::open(dir, bots.clone());
         let user_home = home.clone();
         sessions.register_profiles(move |session| {
             let key = session.parse::<SessionKey>().ok()?;
             Some(
-                bot_profile::launch(&folders, &home, Some(&bridge), None, &key)
+                bot_profile::launch(&folders, &home, Some(&bridge), Some(&policy), &key)
                     .map_err(|error| error.to_string()),
             )
         });
         let daemon = Arc::new(Self {
             bots,
+            rules,
+            asking: Mutex::default(),
             chat: ChatDispatch {
                 history,
                 sessions,
@@ -360,6 +404,17 @@ impl Daemon {
             .max_by_key(|preview| preview.at))
     }
 
+    /// The bot's conversations with a permission, a question or a request to decide.
+    fn waiting(&self, bot: &str) -> Vec<String> {
+        let mut waiting = self.log.waiting(&format!("bot:{bot}:"));
+        for ask in self.asks_of(bot) {
+            if !waiting.contains(&ask.session) {
+                waiting.push(ask.session);
+            }
+        }
+        waiting
+    }
+
     /// Every conversation of `bot`, the most recent first. Its main one is always there.
     fn threads(&self, bot: &str) -> Result<Vec<HostThread>, RpcFailure> {
         self.folder(bot)?;
@@ -391,6 +446,7 @@ impl Daemon {
         self.chat.sessions.close(session);
         self.chat.queue.forget(session);
         workers::forget(self, session)?;
+        self.forget_asks(session).map_err(failure)?;
         self.log.forget(session);
         // shortcut: the CLI's own transcript stays until its cleanupPeriodDays.
         self.chat.history.delete(session).map_err(failure)
@@ -450,6 +506,7 @@ impl Daemon {
             | BotRequest::Edit { id, .. }
             | BotRequest::SaveMemory { id, .. }
             | BotRequest::CreateThread { id } => id.clone(),
+            BotRequest::Manage { id, .. } if request.mutates() => id.clone(),
             BotRequest::Triggers { id, request } if !matches!(request, TriggerRequest::List) => {
                 id.clone()
             }
@@ -483,7 +540,7 @@ impl Daemon {
                     .map_err(failure)?
                     .into_iter()
                     .map(|bot| HostBot {
-                        waiting: self.log.waiting(&format!("bot:{}:", bot.id)),
+                        waiting: self.waiting(&bot.id),
                         latest: self.latest(&bot.id).unwrap_or_default(),
                         bot,
                     })
@@ -510,6 +567,7 @@ impl Daemon {
                 if let Some(orchestration) = self.log.orchestration.get() {
                     orchestration.remove_bot_members(&id).map_err(failure)?;
                 }
+                self.forget_asks(&prefix).map_err(failure)?;
                 bot_folder::delete(&self.bots, &id).map_err(failure)?;
                 Ok(Value::Null)
             }
@@ -703,6 +761,12 @@ impl Daemon {
             BotRequest::HeldTriggers => {
                 serde_json::to_value(self.triggers.rules.held().map_err(failure)?)
             }
+            BotRequest::Manage { id, request } => return self.manage(&id, request),
+            BotRequest::Tool {
+                session,
+                tool,
+                arguments,
+            } => Ok(self.tool(&session, &tool, &arguments)),
             BotRequest::Retire => Ok(json!(!self.busy())),
         };
         value.map_err(failure)

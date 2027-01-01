@@ -1,0 +1,292 @@
+//! What a bot of this host has on top of its profile: skills, MCP servers, the projects it may use,
+//! what it asked the person for, and the tools that need the daemon's own state.
+
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use lynx_core::bots::bot_folder::{self, Grant};
+use lynx_core::bots::bot_team::ensure_bot_worktree_team;
+use lynx_core::bots::{bot_image_file, bot_mcp, bot_skills};
+use lynx_core::chat::conversation_key::SessionKey;
+use lynx_core::chat::{ChatEvent, ChatMode, PromptImage, ToolActivity};
+use lynx_core::git::worktree_manager;
+use lynx_core::private_file;
+use serde_json::{Value, json};
+
+use super::{Daemon, Response, failure};
+use crate::bot_rpc::{HostAsk, HostProject, ManageRequest};
+use crate::bot_tools::{ATTACH_IMAGE, REQUEST};
+
+const ASKS: &str = "asks.json";
+const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+fn worktrees(project: &HostProject) -> Result<Vec<PathBuf>, String> {
+    let found = worktree_manager::list_worktrees(Path::new(&project.path))
+        .map_err(|error| error.to_string())?;
+    Ok(found
+        .into_iter()
+        .filter(|tree| !tree.prunable)
+        .map(|tree| tree.path)
+        .collect())
+}
+
+impl Daemon {
+    fn registered(&self) -> Vec<HostProject> {
+        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        setup.projects.clone()
+    }
+
+    fn granted(&self, bot: &str, project: &str) -> Result<bool, String> {
+        let grants = bot_folder::grants(&self.bots, bot).map_err(|error| error.to_string())?;
+        Ok(grants.iter().any(|grant| grant.id == project))
+    }
+
+    fn asks(&self) -> Vec<HostAsk> {
+        std::fs::read(self.dir.join(ASKS))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Changes the waiting requests, one change at a time.
+    fn edit_asks<T>(&self, edit: impl FnOnce(&mut Vec<HostAsk>) -> T) -> Result<T, String> {
+        let _guard = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut asks = self.asks();
+        let done = edit(&mut asks);
+        let bytes = serde_json::to_vec(&asks).map_err(|error| error.to_string())?;
+        private_file::write(&self.dir.join(ASKS), &bytes).map_err(|error| error.to_string())?;
+        Ok(done)
+    }
+
+    pub(super) fn asks_of(&self, bot: &str) -> Vec<HostAsk> {
+        let prefix = format!("bot:{bot}:");
+        let mut asks = self.asks();
+        asks.retain(|ask| ask.session.starts_with(&prefix));
+        asks
+    }
+
+    pub(super) fn forget_asks(&self, session_or_prefix: &str) -> Result<(), String> {
+        self.edit_asks(|asks| asks.retain(|ask| !ask.session.starts_with(session_or_prefix)))
+    }
+
+    pub(super) fn manage(&self, id: &str, request: ManageRequest) -> Response {
+        let folder = self.folder(id)?;
+        let dir = folder.dir();
+        let rules = || self.rules.server_rules(dir, id).map_err(failure);
+        let value = match request {
+            ManageRequest::Skills => serde_json::to_value(bot_skills::inventory(dir)),
+            ManageRequest::SkillInspect { name } => {
+                serde_json::to_value(bot_skills::inspect(dir, &name).map_err(failure)?)
+            }
+            ManageRequest::SkillInstall {
+                package,
+                name,
+                digest,
+            } => {
+                bot_skills::install_packed(dir, &package, &name, &digest).map_err(failure)?;
+                serde_json::to_value(bot_skills::inventory(dir))
+            }
+            ManageRequest::SkillSetEnabled { name, enabled } => {
+                serde_json::to_value(bot_skills::set_enabled(dir, &name, enabled).map_err(failure)?)
+            }
+            ManageRequest::SkillRemove { name } => {
+                serde_json::to_value(bot_skills::remove(dir, &name).map_err(failure)?)
+            }
+            ManageRequest::McpServers => serde_json::to_value(bot_mcp::list(dir).map_err(failure)?),
+            ManageRequest::McpReview { config } => {
+                serde_json::to_value(bot_mcp::review(dir, &config).map_err(failure)?)
+            }
+            ManageRequest::McpAdd { config, digest } => {
+                serde_json::to_value(bot_mcp::add_reviewed(dir, &config, &digest).map_err(failure)?)
+            }
+            ManageRequest::McpRemove { name } => {
+                serde_json::to_value(bot_mcp::remove(dir, &name).map_err(failure)?)
+            }
+            ManageRequest::McpRules => serde_json::to_value(rules()?),
+            ManageRequest::McpSetRule {
+                server,
+                mode,
+                tools,
+            } => serde_json::to_value(
+                self.rules
+                    .set_server_rule(dir, id, &server, mode, &tools)
+                    .map_err(failure)?,
+            ),
+            ManageRequest::Grants => {
+                serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
+            }
+            ManageRequest::Revoke { project } => {
+                bot_folder::revoke(&self.bots, id, &project).map_err(failure)?;
+                let known = self.registered().into_iter().find(|one| one.id == project);
+                if let (Some(known), Some(orchestration)) = (known, self.log.orchestration.get()) {
+                    for tree in worktrees(&known).map_err(failure)? {
+                        orchestration
+                            .remove_bot_members_from_worktree(id, &tree.display().to_string())
+                            .map_err(failure)?;
+                    }
+                }
+                serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
+            }
+            ManageRequest::Asks => serde_json::to_value(self.asks_of(id)),
+            ManageRequest::Decide { ask, approve } => {
+                self.decide(id, &ask, approve).map_err(failure)?;
+                Ok(Value::Null)
+            }
+        };
+        value.map_err(failure)
+    }
+
+    fn decide(&self, bot: &str, id: &str, approve: bool) -> Result<(), String> {
+        let ask = self
+            .asks_of(bot)
+            .into_iter()
+            .find(|ask| ask.id == id)
+            .ok_or("That request is not waiting any more.")?;
+        if approve {
+            let project = self
+                .registered()
+                .into_iter()
+                .find(|project| project.id == ask.project_id)
+                .ok_or("That project is no longer registered on this host.")?;
+            bot_folder::grant_after_preparing(
+                &self.bots,
+                bot,
+                Grant {
+                    id: project.id,
+                    name: project.name,
+                },
+                || ensure_bot_worktree_team(&self.bots, &self.team, bot, &project.path),
+                |()| {},
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        self.edit_asks(|asks| asks.retain(|ask| ask.id != id))?;
+        if approve {
+            let note = format!(
+                "A pessoa aprovou seu acesso a {} para ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
+                ask.project_name
+            );
+            self.chat
+                .submit_report(&ask.session, &note, ChatMode::All)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// A `bot_*` tool of the bot in `session`, as an MCP result.
+    pub(super) fn tool(&self, session: &str, tool: &str, arguments: &Value) -> Value {
+        let answer = |text: String, error: bool| json!({ "isError": error, "content": [{ "type": "text", "text": text }] });
+        let done = match session.parse::<SessionKey>() {
+            // A run that read outside content reaches no tool.
+            Ok(key @ SessionKey::Thread { .. }) if !key.is_trigger_thread() => match tool {
+                REQUEST => self.request(session, key.bot(), arguments),
+                ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
+                _ => Err("This tool is not available to a bot on a host.".to_owned()),
+            },
+            _ => Err("This session has no tools.".to_owned()),
+        };
+        match done {
+            Ok(text) => answer(text, false),
+            Err(error) => answer(error, true),
+        }
+    }
+
+    fn request(&self, session: &str, bot: &str, arguments: &Value) -> Result<String, String> {
+        match arguments.get("kind").and_then(Value::as_str) {
+            Some("project" | "workers") => {}
+            Some("commands") => {
+                return Ok(
+                    "Neste host você já roda comandos pelo Bash: não há padrão para liberar."
+                        .to_owned(),
+                );
+            }
+            _ => return Err("Informe kind: \"project\".".to_owned()),
+        }
+        let wanted = arguments
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| match items.as_slice() {
+                [one] => one.as_str().map(str::trim),
+                _ => None,
+            })
+            .ok_or("Peça um projeto por vez em items.")?;
+        let reason = arguments
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .ok_or("Explique o motivo em reason.")?;
+        let projects = self.registered();
+        let project = projects
+            .iter()
+            .find(|one| one.id == wanted)
+            .or_else(|| {
+                projects
+                    .iter()
+                    .find(|one| one.name.eq_ignore_ascii_case(wanted))
+            })
+            .ok_or("Não há projeto registrado neste host com esse id ou nome. Use bot_list_workspaces.")?;
+        if self.granted(bot, &project.id)? {
+            return Ok(format!("Você já tem acesso a {}.", project.name));
+        }
+        let ask = HostAsk {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            session: session.to_owned(),
+            project_id: project.id.clone(),
+            project_name: project.name.clone(),
+            reason: reason.chars().take(1000).collect(),
+        };
+        self.edit_asks(|asks| {
+            let waiting = asks
+                .iter()
+                .any(|one| one.session == ask.session && one.project_id == ask.project_id);
+            if !waiting {
+                asks.push(ask);
+            }
+        })?;
+        Ok(format!(
+            "Pedi à pessoa o acesso a {}. Ela aprova no chat, e você retoma a tarefa depois da aprovação.",
+            project.name
+        ))
+    }
+
+    fn attach_image(&self, session: &str, bot: &str, arguments: &Value) -> Result<String, String> {
+        let text = |field: &str| arguments.get(field).and_then(Value::as_str);
+        let (Some(id), Some(path)) = (text("projectId"), text("path")) else {
+            return Err("Informe projectId e path; worktree é opcional.".to_owned());
+        };
+        let project = self
+            .registered()
+            .into_iter()
+            .find(|project| project.id == id)
+            .ok_or("Use o id exato de um projeto registrado neste host.")?;
+        if !self.granted(bot, id)? {
+            return Err("Este projeto não foi liberado para o bot.".to_owned());
+        }
+        if !self.log.answering(session) {
+            return Err("Só dá para anexar durante uma resposta.".to_owned());
+        }
+        let (name, bytes) = bot_image_file::read(
+            &worktrees(&project)?,
+            path,
+            text("worktree"),
+            MAX_IMAGE_BYTES,
+        )?;
+        let data = STANDARD.encode(bytes);
+        let image =
+            PromptImage::accepted("image/png", &data).ok_or("Esse arquivo não é um PNG.")?;
+        let event = ChatEvent::Tool(ToolActivity {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: Some(name.to_owned()),
+            kind: Some("image".to_owned()),
+            status: Some("completed".to_owned()),
+            images: vec![image],
+            ..Default::default()
+        });
+        let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
+        self.chat.relay(session, event);
+        Ok("Anexei a imagem PNG a este chat.".to_owned())
+    }
+}

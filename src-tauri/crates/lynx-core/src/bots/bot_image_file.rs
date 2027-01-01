@@ -12,7 +12,7 @@ const DENIED: &str = "O caminho precisa apontar para um PNG comum dentro do work
 
 /// Return the basename, never the worktree path. Multiple copies are ambiguous, not a reason
 /// to select the first worktree. A bot can then supply the exact worktree folder name.
-pub(super) fn read<'a>(
+pub fn read<'a>(
     roots: &[PathBuf],
     relative: &'a str,
     worktree: Option<&str>,

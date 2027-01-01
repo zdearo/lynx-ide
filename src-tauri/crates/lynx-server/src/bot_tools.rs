@@ -1,0 +1,114 @@
+//! The tools of a bot on a host that its shell reaches beside the daemon's hub: the browser on the
+//! desktop, access requests and images. `lynx-server --cli` routes them by name.
+
+use lynx_browser_protocol::remote::HostTool;
+use lynx_core::agents::agent_tool_definitions;
+use lynx_core::agents::tool_cli;
+use lynx_core::agents::tool_transport::{LoopbackTransport, ToolTransport};
+use lynx_core::chat::conversation_key::SessionKey;
+use serde_json::{Value, json};
+
+use crate::bot_rpc::{BotRequest, ManageRequest};
+use crate::{bot_daemon, browser_tools};
+
+pub(crate) const REQUEST: &str = "bot_request";
+pub(crate) const ATTACH_IMAGE: &str = "bot_attach_image";
+const BROWSER: &str = "browser_";
+
+pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request e bot_attach_image. Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
+
+pub(crate) fn definitions() -> Vec<Value> {
+    let mut all = vec![
+        json!({
+            "name": REQUEST,
+            "description": "Pede à pessoa acesso a um projeto deste host, para ler o contexto, coordenar workers e anexar imagens. Ela aprova no chat e você retoma sozinho.",
+            "inputSchema": { "type": "object", "properties": {
+                "kind": { "type": "string", "enum": ["project"] },
+                "items": { "type": "array", "items": { "type": "string" }, "description": "Um id ou nome de bot_list_workspaces." },
+                "reason": { "type": "string" },
+            }, "required": ["kind", "items", "reason"] },
+        }),
+        json!({
+            "name": ATTACH_IMAGE,
+            "description": "Anexa neste chat um PNG de até 4 MiB que já existe num projeto liberado.",
+            "inputSchema": { "type": "object", "properties": {
+                "projectId": { "type": "string" },
+                "path": { "type": "string", "description": "Caminho relativo no worktree, com barras normais." },
+                "worktree": { "type": "string", "description": "Nome da pasta do worktree, se o caminho existir em mais de um." },
+            }, "required": ["projectId", "path"] },
+        }),
+    ];
+    all.extend(agent_tool_definitions::list());
+    all
+}
+
+/// `--cli` on a host: a bot's `browser_*` and `bot_*` calls are answered here, the rest by the hub.
+struct HostCli(LoopbackTransport);
+
+impl ToolTransport for HostCli {
+    fn caller(&self) -> Option<&str> {
+        self.0.caller()
+    }
+
+    fn call(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let Some(session) = self.caller() else {
+            return self.0.call(tool, arguments);
+        };
+        let Ok(key @ SessionKey::Thread { .. }) = session.parse::<SessionKey>() else {
+            return self.0.call(tool, arguments);
+        };
+        if key.is_trigger_thread() {
+            return self.0.call(tool, arguments);
+        }
+        if tool.starts_with(BROWSER) {
+            return Ok(browser_tools::call(HostTool {
+                worktree: bot_daemon::dir()
+                    .join("bots")
+                    .join(key.bot())
+                    .display()
+                    .to_string(),
+                session: session.to_owned(),
+                agent: "claude".to_owned(),
+                name: tool.to_owned(),
+                arguments: arguments.clone(),
+            }));
+        }
+        if tool == REQUEST || tool == ATTACH_IMAGE {
+            return ask(BotRequest::Tool {
+                session: session.to_owned(),
+                tool: tool.to_owned(),
+                arguments: arguments.clone(),
+            });
+        }
+        // A project a bot was not given is not reached by delegating into it either.
+        if let Some(project) = arguments
+            .pointer("/target/projectId")
+            .and_then(Value::as_str)
+        {
+            let grants = ask(BotRequest::Manage {
+                id: key.bot().to_owned(),
+                request: ManageRequest::Grants,
+            })?;
+            let granted = grants
+                .as_array()
+                .is_some_and(|grants| grants.iter().any(|grant| grant["id"] == project));
+            if !granted {
+                return Err(format!(
+                    "Você não tem acesso ao projeto {project}. Peça com {REQUEST}."
+                ));
+            }
+        }
+        self.0.call(tool, arguments)
+    }
+}
+
+fn ask(request: BotRequest) -> Result<Value, String> {
+    bot_daemon::call(request).map_err(|failure| failure.message)
+}
+
+pub fn run_if_requested(arguments: &[String]) -> Option<i32> {
+    let transport = HostCli(LoopbackTransport::from_env(None));
+    tool_cli::run_over(arguments, &transport, |_| {
+        lynx_core::agents::tool_catalog::list()
+    })
+}

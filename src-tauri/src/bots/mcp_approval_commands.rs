@@ -12,12 +12,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::bot_folder;
-use super::bot_mcp;
 use super::bot_thread;
 use super::conversation_key::{ConversationKey, SessionKey};
 use super::mcp_gate::{DecideError, Decision, McpGate, fingerprint};
-use super::mcp_policy::{Protection, RuleError};
-use super::mcp_policy_store::{McpPolicyStore, PolicyStoreError};
+use super::mcp_policy_store::{McpPolicyStore, ServerRuleError};
+pub use super::mcp_policy_store::{RuleMode, ServerRule};
 
 /// The conversation a person answers in: one thread of a bot, or a channel the bot is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,24 +38,6 @@ impl Conversation<'_> {
     }
 }
 
-/// How a server's tools are protected, as the screen chooses it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum RuleMode {
-    None,
-    All,
-    Tools,
-}
-
-/// One of a bot's servers with its rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerRule {
-    pub server: String,
-    pub mode: RuleMode,
-    pub tools: Vec<String>,
-}
-
 /// A request the person can answer. Built only for the screen that answers it.
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -76,16 +57,10 @@ pub struct PendingView {
 pub enum CommandError {
     #[error("the bot does not exist")]
     UnknownBot,
-    #[error("the bot has no MCP server named {0}")]
-    UnknownServer(String),
-    #[error("the bot's MCP servers could not be read")]
-    Servers,
     #[error("there is no thread with that id")]
     UnknownThread,
     #[error(transparent)]
-    Rule(#[from] RuleError),
-    #[error(transparent)]
-    Store(#[from] PolicyStoreError),
+    Rule(#[from] ServerRuleError),
     #[error(transparent)]
     Answer(#[from] DecideError),
 }
@@ -97,29 +72,10 @@ pub fn server_rules(
     bot: &str,
 ) -> Result<Vec<ServerRule>, CommandError> {
     let folder = bot_folder::folder_of(bots_dir, bot).map_err(|_| CommandError::UnknownBot)?;
-    let servers = bot_mcp::list(&folder).map_err(|_| CommandError::Servers)?;
-    let rules = store.rules_of(bot)?;
-    Ok(servers
-        .into_iter()
-        .map(|server| {
-            let (mode, tools) = match rules.get(&server.name) {
-                Some(Protection::All) => (RuleMode::All, Vec::new()),
-                Some(Protection::Tools(tools)) => {
-                    (RuleMode::Tools, tools.iter().cloned().collect())
-                }
-                Some(Protection::Trusted) | None => (RuleMode::None, Vec::new()),
-            };
-            ServerRule {
-                server: server.name,
-                mode,
-                tools,
-            }
-        })
-        .collect())
+    Ok(store.server_rules(&folder, bot)?)
 }
 
-/// Sets one server's rule. The bot and the server must exist, and tool names are checked where the rule is
-/// made. Calls already running keep the rules they started with; the next turn reads the change.
+/// Sets one server's rule. The bot and the server must exist.
 pub fn set_server_rule(
     store: &McpPolicyStore,
     bots_dir: &Path,
@@ -129,17 +85,7 @@ pub fn set_server_rule(
     tools: &[String],
 ) -> Result<Vec<ServerRule>, CommandError> {
     let folder = bot_folder::folder_of(bots_dir, bot).map_err(|_| CommandError::UnknownBot)?;
-    let known = bot_mcp::list(&folder).map_err(|_| CommandError::Servers)?;
-    if !known.iter().any(|candidate| candidate.name == server) {
-        return Err(CommandError::UnknownServer(server.to_owned()));
-    }
-    let protection = match mode {
-        RuleMode::None => Protection::Trusted,
-        RuleMode::All => Protection::All,
-        RuleMode::Tools => Protection::tools(tools)?,
-    };
-    store.set_protection(bot, server, protection)?;
-    server_rules(store, bots_dir, bot)
+    Ok(store.set_server_rule(&folder, bot, server, mode, tools)?)
 }
 
 /// The requests a conversation's bot is waiting on, oldest first. The arguments are exact.
@@ -260,6 +206,9 @@ pub fn conversation_of_session(session: &str) -> Option<(String, ConversationRef
 
 #[cfg(test)]
 mod tests {
+    use crate::bots::bot_mcp;
+    use crate::bots::mcp_policy::Protection;
+    use crate::bots::mcp_policy_store::PolicyStoreError;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -369,7 +318,7 @@ mod tests {
         );
         assert!(matches!(
             set_server_rule(&fixture.store, &fixture.bots, "ada", "ghost", RuleMode::All, &[]),
-            Err(CommandError::UnknownServer(name)) if name == "ghost"
+            Err(CommandError::Rule(ServerRuleError::UnknownServer(name))) if name == "ghost"
         ));
         assert!(matches!(
             set_server_rule(
@@ -422,7 +371,9 @@ mod tests {
                 RuleMode::All,
                 &[]
             ),
-            Err(CommandError::Store(PolicyStoreError::Unreadable))
+            Err(CommandError::Rule(ServerRuleError::Store(
+                PolicyStoreError::Unreadable
+            )))
         ));
         assert_eq!(
             std::fs::read_to_string(&file).expect("the file"),

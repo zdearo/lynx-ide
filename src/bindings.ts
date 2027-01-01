@@ -151,6 +151,9 @@ export const commands = {
 	botsDeleteImpact: (id: string) => typedError<DeleteImpact, IpcError>(__TAURI_INVOKE("bots_delete_impact", { id })),
 	/**  The projects in which the person let a bot read and coordinate workers. */
 	botsGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_grants", { id })),
+	/**  What a host's bot asked the person for and they have not decided. */
+	botsHostAsks: (id: string) => typedError<HostAsk[], IpcError>(__TAURI_INVOKE("bots_host_asks", { id })),
+	botsHostDecide: (id: string, ask: string, approve: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("bots_host_decide", { id, ask, approve })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
@@ -2212,6 +2215,16 @@ export type HookInstallStatus = {
 	/**  The events Lynx listens to. */
 	events: string[],
 	detail: string | null,
+};
+
+/**  A bot's request for access to a project of this host, waiting for the person. */
+export type HostAsk = {
+	id: string,
+	/**  The conversation it was made in, which goes on once the person approves. */
+	session: string,
+	projectId: string,
+	projectName: string,
+	reason: string,
 };
 
 /**  The engine of the machine a worktree is on, when that is not this computer. */

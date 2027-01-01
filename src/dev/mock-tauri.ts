@@ -3542,6 +3542,7 @@ export function installMockTauri(scenario: string): void {
             return previews.sort((a, b) => b.at - a.at).slice(0, 1);
           });
         case "bots_sync_hosts":
+        case "bots_host_asks":
           return [];
         case "bots_move_state":
           return false;

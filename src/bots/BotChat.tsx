@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { BotSummary } from "@/bindings";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { BotDecisions } from "@/bots/BotDecisions";
+import { HostAsks } from "@/bots/HostAsks";
 import { BotBrowserTabPanel } from "@/bots/browser-pause/BotBrowserTabPanel";
 import { botThread, useBotChatStore } from "@/bots/bot-chat-store";
 import {
@@ -86,7 +87,13 @@ function BotCoreChat({
         ),
         extra: (
           <>
-            {!isHostBot(bot.id) && (
+            {isHostBot(bot.id) ? (
+              <HostAsks
+                key={thread}
+                bot={bot.id}
+                chat={botThread(bot.id, thread)}
+              />
+            ) : (
               <>
                 <BotDecisions bot={bot.id} thread={key} />
                 {approvals}

@@ -20,6 +20,7 @@ use lynx_core::bots::avatar_look;
 use lynx_core::bots::avatar_shape;
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::error::WorktreeError;
+use lynx_server::bot_rpc::{HostAsk, ManageRequest};
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
@@ -693,9 +694,13 @@ pub async fn bots_skill_add(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skills_inventory(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Skills).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -713,7 +718,9 @@ pub async fn bots_skill_preview(
 ) -> Result<bot_skills::BotSkillPreview, IpcError> {
     let root = Arc::clone(root.inner());
     run_blocking(move || {
-        bot_folder::folder_of(&root.0, &id)?;
+        if host_bots::split(&id).is_none() {
+            bot_folder::folder_of(&root.0, &id)?;
+        }
         let source = checked_skill_source(&root.0, Path::new(&path))?;
         Ok::<_, AppError>(bot_skills::preview(&source)?)
     })
@@ -723,10 +730,18 @@ pub async fn bots_skill_preview(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_inspect(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillInspect {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -738,12 +753,31 @@ pub async fn bots_skill_inspect(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_install_reviewed(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     path: String,
     name: String,
     digest: String,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if host_bots::split(&id).is_some() {
+        let (root, chosen) = (Arc::clone(root.inner()), path.clone());
+        let package = run_blocking(move || {
+            let source = checked_skill_source(&root.0, Path::new(&chosen))?;
+            Ok::<_, AppError>(bot_skills::pack(&source)?)
+        })
+        .await?;
+        if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillInstall {
+            package,
+            name,
+            digest,
+        })
+        .await
+        {
+            return done;
+        }
+        return Err(AppError::TaskFailed("the bot has no host".to_owned()).into());
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -757,11 +791,20 @@ pub async fn bots_skill_install_reviewed(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_set_enabled(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
     enabled: bool,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillSetEnabled {
+        name: name.clone(),
+        enabled,
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -786,10 +829,18 @@ fn checked_skill_source(root: &Path, chosen: &Path) -> Result<std::path::PathBuf
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_remove(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillRemove {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -811,11 +862,15 @@ fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_servers(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpServers).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -828,12 +883,20 @@ pub async fn bots_mcp_servers(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_review(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     config: String,
 ) -> Result<bot_mcp::BotMcpReview, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpReview {
+        config: config.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -845,6 +908,7 @@ pub async fn bots_mcp_review(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_add_reviewed(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
@@ -852,6 +916,14 @@ pub async fn bots_mcp_add_reviewed(
     digest: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpAdd {
+        config: config.clone(),
+        digest: digest.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -894,12 +966,20 @@ pub async fn bots_mcp_probe(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_remove(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpRemove {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -1107,9 +1187,13 @@ pub fn announce_message(app: AppHandle) -> Announce {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_grants(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<Grant>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Grants).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::grants(&root.0, &id)?)).await
 }
@@ -1463,6 +1547,30 @@ pub async fn bots_deny_access(
     .await
 }
 
+/// What a host's bot asked the person for and they have not decided.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, IpcError> {
+    host_bots::managed(&app, &id, || ManageRequest::Asks)
+        .await
+        .unwrap_or_else(|| Ok(Vec::new()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_decide(
+    app: AppHandle,
+    id: String,
+    ask: String,
+    approve: bool,
+) -> Result<(), IpcError> {
+    let decide = || ManageRequest::Decide { ask, approve };
+    // The host answers with nothing.
+    host_bots::managed::<()>(&app, &id, decide)
+        .await
+        .unwrap_or(Ok(()))
+}
+
 /// Takes back project access, including worker coordination. Returns the remaining projects.
 #[tauri::command]
 #[specta::specta]
@@ -1474,6 +1582,13 @@ pub async fn bots_revoke_access(
     id: String,
     repo_id: String,
 ) -> Result<Vec<Grant>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Revoke {
+        project: repo_id.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     let orchestration = Arc::clone(orchestration.inner());
     let repos = Arc::clone(repos.inner());

@@ -4,9 +4,11 @@
 //! changes no permissions, since the tools a bot has are decided by Lynx.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -80,7 +82,7 @@ pub fn add(bot_dir: &Path, source: &Path) -> Result<Vec<BotSkill>, BotError> {
     Ok(list(bot_dir))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedBotSkill {
     pub name: String,
@@ -88,7 +90,7 @@ pub struct ManagedBotSkill {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BotSkillPreview {
     pub name: String,
@@ -211,13 +213,13 @@ fn read_preview(path: &Path) -> Result<String, BotError> {
 
 /// What installing a skill folder would write: its name, the digest of every byte, and its files.
 /// It is staged in a temporary folder, so nothing reaches the bot before the person approves.
-pub(super) struct Proposal {
+pub struct Proposal {
     pub name: String,
     pub digest: String,
     pub files: Vec<String>,
 }
 
-pub(super) fn proposal(source: &Path) -> Result<Proposal, BotError> {
+pub fn proposal(source: &Path) -> Result<Proposal, BotError> {
     let staging = tempfile::tempdir()?;
     stage_proposal(source, staging.path())
 }
@@ -225,7 +227,7 @@ pub(super) fn proposal(source: &Path) -> Result<Proposal, BotError> {
 /// Installs the proposal the person approved. The folder is staged again and must match the digest
 /// the request kept, so a folder changed since the request is not installed. Installing the same
 /// skill again changes nothing.
-pub(super) fn install_proposal(
+pub fn install_proposal(
     bot_dir: &Path,
     source: &Path,
     name: &str,
@@ -342,6 +344,105 @@ fn fingerprint(root: &Path, files: &[PathBuf]) -> Result<String, BotError> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// A skill folder on its way to the machine of its bot.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SkillPackage {
+    /// The folder's name, which names a skill that declares none.
+    folder: String,
+    files: Vec<PackedFile>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PackedFile {
+    path: String,
+    mode: u32,
+    data: String,
+}
+
+/// Reads a skill folder to send it to another machine, under the same limits as a copy of it.
+pub fn pack(source: &Path) -> Result<SkillPackage, BotError> {
+    let folder = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| source.is_absolute())
+        .ok_or(BotError::InvalidSkill)?;
+    let staging = tempfile::tempdir()?;
+    copy_tree(source, staging.path())?;
+    let files = files_of(staging.path())?
+        .into_iter()
+        .map(|file| {
+            let path = file
+                .strip_prefix(staging.path())
+                .map_err(std::io::Error::other)?
+                .to_str()
+                .ok_or(BotError::InvalidSkill)?
+                .replace('\\', "/");
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(&file)?.permissions().mode() & 0o777
+            };
+            #[cfg(not(unix))]
+            let mode = 0o644;
+            let data = STANDARD.encode(fs::read(&file)?);
+            Ok(PackedFile { path, mode, data })
+        })
+        .collect::<Result<_, BotError>>()?;
+    Ok(SkillPackage {
+        folder: folder.to_owned(),
+        files,
+    })
+}
+
+/// Installs a packed folder the person approved, as `install_proposal` installs a local one.
+pub fn install_packed(
+    bot_dir: &Path,
+    package: &SkillPackage,
+    name: &str,
+    digest: &str,
+) -> Result<(), BotError> {
+    // What arrives is not trusted to stay inside the folder it is written to.
+    let inside = |path: &str| {
+        !path.is_empty()
+            && Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    };
+    if !inside(&package.folder) || package.folder.contains('/') {
+        return Err(BotError::InvalidSkill);
+    }
+    if package.files.len() > MAX_FILES {
+        return Err(BotError::SkillTooLarge);
+    }
+    let staging = tempfile::tempdir()?;
+    let root = staging.path().join(&package.folder);
+    fs::create_dir(&root)?;
+    let mut bytes = 0;
+    for file in &package.files {
+        if !inside(&file.path) {
+            return Err(BotError::InvalidSkill);
+        }
+        let data = STANDARD
+            .decode(&file.data)
+            .map_err(|_| BotError::InvalidSkill)?;
+        bytes += data.len() as u64;
+        if bytes > MAX_BYTES {
+            return Err(BotError::SkillTooLarge);
+        }
+        let path = root.join(&file.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(file.mode & 0o777))?;
+        }
+    }
+    install_proposal(bot_dir, &root, name, digest)
+}
+
 /// Takes a skill out of the bot. Returns the bot's skills after the removal.
 pub fn remove(bot_dir: &Path, name: &str) -> Result<Vec<BotSkill>, BotError> {
     if !valid_name(name) || name == RESERVED {
@@ -446,7 +547,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), BotError> {
 }
 
 /// Lowercase letters, digits and dashes: the names a skill folder can have.
-pub(crate) fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_NAME
         && name
@@ -636,6 +737,29 @@ mod tests {
         assert!(!copied.contains("allowed-tools"));
         assert!(!copied.contains("hooks"));
         assert!(copied.ends_with("---\nCorpo.\n"));
+    }
+
+    #[test]
+    fn a_packed_skill_installs_as_reviewed_and_never_writes_outside() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let source = skill_folder(
+            root.path(),
+            "resumo",
+            "---\nname: resumo\ndescription: Resume\n---\nCorpo\n",
+        );
+        let bot = bot_folder(root.path());
+        let reviewed = preview(&source).expect("preview");
+        let mut package = pack(&source).expect("packed");
+        install_packed(&bot, &package, &reviewed.name, &reviewed.digest).expect("install");
+        assert_eq!(list(&bot).len(), 1);
+
+        for path in ["../fora", "/tmp/fora", "a/../../fora"] {
+            package.files[0].path = path.to_owned();
+            assert!(matches!(
+                install_packed(&bot, &package, "outra", "x"),
+                Err(BotError::InvalidSkill)
+            ));
+        }
     }
 
     #[test]

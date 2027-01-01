@@ -66,6 +66,9 @@ impl Database {
 fn open_and_migrate(path: &Path) -> Result<Connection, DatabaseError> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
+    // A transaction that reads and then writes fails at once, ignoring the timeout, when another
+    // connection wrote in between; taking the write lock at the start waits instead.
+    connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     // WAL lets readers and a writer overlap and is safe with NORMAL syncing.
     connection
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
@@ -109,4 +112,37 @@ pub fn now_seconds() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transaction_that_reads_first_waits_for_another_writer_instead_of_failing() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("app.db");
+        let first = Database::open(&path).expect("database");
+        let second = Database::open(&path).expect("database");
+        first
+            .lock()
+            .execute_batch("CREATE TABLE t (x INTEGER)")
+            .expect("table");
+        let mut connection = first.lock();
+        let reading = connection.transaction().expect("transaction");
+        let count: i64 = reading
+            .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .expect("read");
+        let other =
+            std::thread::spawn(move || second.lock().execute("INSERT INTO t VALUES (1)", []));
+        std::thread::sleep(Duration::from_millis(100));
+        reading
+            .execute("INSERT INTO t VALUES (?1)", [count])
+            .expect("write after the read");
+        reading.commit().expect("commit");
+        other
+            .join()
+            .expect("thread")
+            .expect("the other writer waited");
+    }
 }

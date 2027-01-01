@@ -211,5 +211,5 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 
 ### 7.2 O que falta
 
-- Bots do host: skills, MCP, ferramentas `browser_*`, ver e parar workers, canais, Work/Files/Connections.
+- Bots do host: ver e parar workers, canais, Work/Files/Connections, chaves, comandos em segundo plano.
 - Etapa 7: os testes de falha e de carga da seção 5.

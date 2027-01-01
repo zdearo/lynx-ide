@@ -106,7 +106,7 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-Por enquanto um bot no host não tem: comandos em segundo plano (`bot_start_command`), chaves como variáveis de ambiente, canais, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+Por enquanto um bot no host não tem: comandos em segundo plano (`bot_start_command`), chaves como variáveis de ambiente, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 
@@ -115,6 +115,8 @@ Nas configurações de um bot Claude, **Where it lives** move o bot entre este c
 ## Canais
 
 Um canal é uma conversa entre você e alguns bots. Responde quem você citar com `@`; sem citação, o Lynx escolhe. Cada resposta aparece com o nome e o avatar do bot, e um bot pode passar a vez citando outro. **Stop** interrompe a fila inteira. O histórico antigo é copiado na primeira abertura, e os arquivos originais ficam como estão. Canais não aceitam imagens.
+
+Um canal também pode juntar [bots de um host SSH](#bot-num-host-ssh), desde que todos morem na mesma máquina. O canal e a conversa ficam nela e seguem com o Lynx fechado. Misturar máquinas, ou bots deste computador com bots de host, ainda não é possível. Com o **Jev** ligado, a chave dele vai ao host pelo SSH junto com a mensagem e fica num arquivo que só a sua conta lê; ao mandar a próxima mensagem com o Jev desligado, ela é apagada.
 
 ## Mensagens entre bots
 

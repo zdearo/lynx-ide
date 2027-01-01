@@ -106,7 +106,7 @@ Bots created from another computer show up once this one connects to the same ho
 
 **Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
 
-For now a bot on a host has no background commands (`bot_start_command`), keys as environment variables, channels, Work, Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+For now a bot on a host has no background commands (`bot_start_command`), keys as environment variables, Work, Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
 
 ### Moving a bot
 
@@ -115,6 +115,8 @@ In a Claude bot's settings, **Where it lives** moves it between this computer an
 ## Channels
 
 A channel is a conversation between you and a few bots. Whoever you mention with `@` answers; with no mention, Lynx chooses. Each answer shows the bot's name and avatar, and a bot can hand the turn on by mentioning another. **Stop** ends the whole queue. Older history is copied on first opening, and the original files stay as they are. Channels do not take images.
+
+A channel can also hold [bots of an SSH host](#a-bot-on-an-ssh-host), as long as they all live on the same machine. The channel and its conversation stay there and go on with Lynx closed. Mixing machines, or bots of this computer with host bots, is not possible yet. With **Jev** on, its key goes to the host over SSH along with the message and is kept in a file only your account reads; the next message you send with Jev off removes it.
 
 ## Messages between bots
 

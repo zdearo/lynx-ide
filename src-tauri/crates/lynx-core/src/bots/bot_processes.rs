@@ -39,7 +39,8 @@ pub trait CommandHost: Send + Sync {
     fn running(&self, session: &str) -> bool;
     /// What the terminal shows, as plain text.
     fn output(&self, session: &str) -> String;
-    fn stop(&self, session: &str);
+    /// Fails when the command could not be reached, and so may still be running.
+    fn stop(&self, session: &str) -> Result<(), String>;
 }
 
 /// A command a bot started, as the Agents tab shows it.
@@ -118,11 +119,9 @@ impl BotProcesses {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(poll);
-                if stopped.load(Ordering::SeqCst) {
-                    return;
-                }
                 if !host.running(&session) {
-                    if let Some(hook) = ended.get() {
+                    // One that was stopped wakes nobody.
+                    if let Some(hook) = ended.get().filter(|_| !stopped.load(Ordering::SeqCst)) {
                         hook(&owner, &ended_note(&command, &tail(&host.output(&session))));
                     }
                     return;
@@ -252,7 +251,12 @@ impl BotProcesses {
         };
         // Before the terminal closes, so the watcher sees a stop and not an end.
         one.stopped.store(true, Ordering::SeqCst);
-        self.host.stop(session);
+        if let Err(error) = self.host.stop(session) {
+            one.stopped.store(false, Ordering::SeqCst);
+            return Err(BotError::InvalidCommand(format!(
+                "it is still running, its machine could not be reached: {error}"
+            )));
+        }
         drop(started);
         self.notify(bot);
         Ok(())
@@ -272,7 +276,16 @@ impl BotProcesses {
         let mut started = self.lock();
         for one in started.remove(bot).unwrap_or_default() {
             one.stopped.store(true, Ordering::SeqCst);
-            self.host.stop(&one.session);
+            if self.host.stop(&one.session).is_err() {
+                // Nothing lists it any more, so it is stopped here once its machine answers.
+                // shortcut: the retry lives with this process; closing the app leaves it running.
+                let (host, poll) = (Arc::clone(&self.host), self.poll);
+                std::thread::spawn(move || {
+                    while host.stop(&one.session).is_err() {
+                        std::thread::sleep(poll);
+                    }
+                });
+            }
         }
     }
 
@@ -364,6 +377,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         state: Mutex<(Vec<String>, Vec<String>, Vec<String>)>,
+        offline: AtomicBool,
     }
 
     impl Fake {
@@ -400,8 +414,12 @@ mod tests {
             format!("saída de {session}\n\n$ ")
         }
 
-        fn stop(&self, session: &str) {
+        fn stop(&self, session: &str) -> Result<(), String> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err("offline".to_owned());
+            }
             self.state.lock().expect("lock").1.push(session.to_owned());
+            Ok(())
         }
     }
 
@@ -427,6 +445,19 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let processes = BotProcesses::new(Arc::clone(&fake) as Arc<dyn CommandHost>, bots);
         (dir, id, fake, processes)
+    }
+
+    #[test]
+    fn a_command_out_of_reach_is_not_said_to_be_stopped() {
+        let (_dir, bot, fake, processes) = setup(&["serve"]);
+        let owner = SessionKey::of(&bot, "main");
+        let session = processes.start(&owner, "serve").expect("started");
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(processes.stop(&bot, &session).is_err());
+        assert!(processes.status(&bot)[0].running);
+        fake.offline.store(false, Ordering::SeqCst);
+        processes.stop(&bot, &session).expect("stopped");
+        assert_eq!(fake.stopped(), [session]);
     }
 
     #[test]

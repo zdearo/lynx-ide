@@ -2410,7 +2410,9 @@ mod tests {
         fn output(&self, _session: &str) -> String {
             String::new()
         }
-        fn stop(&self, _session: &str) {}
+        fn stop(&self, _session: &str) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     /// The team as the app builds it: a bot joins only while its folder is under `bots`.

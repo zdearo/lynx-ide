@@ -952,7 +952,9 @@ mod tests {
             "listening on 8080".to_owned()
         }
 
-        fn stop(&self, _session: &str) {}
+        fn stop(&self, _session: &str) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     /// The conversation of the bot's most recent thread, where its own tools write.

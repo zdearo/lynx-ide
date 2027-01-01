@@ -425,10 +425,14 @@ impl Host {
             })
     }
 
+    /// An agent of this conversation has something going: a worker, or what it left running in the
+    /// background after its turn, which ending the process would kill with nobody told.
     fn working(&self) -> bool {
-        self.workers()
-            .iter()
-            .any(|worker| self.chat.runs.running(worker))
+        self.chat.sessions.occupied("")
+            || self
+                .workers()
+                .iter()
+                .any(|worker| self.chat.runs.running(worker))
     }
 
     /// Hands what the workers reported to the coordinator, now or when its turn ends.

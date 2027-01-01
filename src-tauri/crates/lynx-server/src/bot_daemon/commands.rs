@@ -128,7 +128,7 @@ impl CommandHost for HostTerminals {
         })
     }
 
-    fn stop(&self, session: &str) {
+    fn stop(&self, session: &str) -> Result<(), String> {
         let terminal = self
             .0
             .lock()
@@ -140,7 +140,9 @@ impl CommandHost for HostTerminals {
                 .unwrap_or_else(PoisonError::into_inner)
                 .ended = true;
         }
+        // On this host: a session the PTY daemon no longer has is a stopped one.
         let _ = terminal_daemon::kill(session);
+        Ok(())
     }
 }
 

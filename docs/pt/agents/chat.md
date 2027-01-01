@@ -18,11 +18,16 @@ Escolha o agente ao lado da caixa de mensagem: [OpenCode](https://opencode.ai), 
 A barra lateral mostra cada projeto com as suas **sessões**: conversas e terminais, com o branch ao lado quando rodam fora do worktree original. Várias podem trabalhar ao mesmo tempo.
 
 - **New session**, no topo da Home, abre uma sessão no worktree atual. Embaixo da caixa você troca o projeto e o worktree, ou cria um novo, antes de enviar.
-- **Search sessions** procura em todas as sessões por título, projeto ou branch.
+- **Search sessions** é o histórico de todos os workspaces: aberto sem digitar, lista as sessões por data (Today, Yesterday, This week, Older); o filtro de projeto e a aba **Archived** reduzem a lista. Digitando, procura por título, projeto ou branch, inclusive nas arquivadas.
+- Na tela de sessão nova, abaixo da caixa, ficam as 4 sessões mais recentes do projeto escolhido, para continuar uma delas.
+- A barra lateral mostra só as sessões ativas: as que rodam ou esperam você, as que você ainda não viu, a da tela e as que você abriu desde que o app iniciou. Ao reabrir o app, as abertas antes não voltam para a lista. Terminais abertos sempre aparecem. Um projeto sem nada ativo mostra só o nome.
 - Clique no **+** do projeto para abrir uma sessão nova. Clicar no nome recolhe ou expande; o projeto da sessão na tela fica sempre aberto.
 - No **⋯** do projeto ficam **Worktrees**, um submenu para criar, remover e abrir sessões em cada um.
 - As conversas ficam salvas: depois de fechar o app, elas voltam e o agente continua de onde parou. O que ele fazia no momento do fechamento é interrompido.
-- O **×** de uma conversa a apaga, depois de confirmar.
+- O **×** de uma conversa só a tira da barra lateral: nada é encerrado, arquivado ou apagado. Ele não aparece enquanto ela trabalha ou espera você.
+- **Archive**, no **⋯** da linha ou no clique direito, encerra o agente e guarda a conversa: ela sai da barra lateral e do Inbox, e os workers dela não são apagados. Abra ou restaure pela **Search sessions**; uma mensagem nela, como o relatório de um worker, também a traz de volta.
+- Para apagar uma conversa de vez, use **Delete…** no **⋯** da linha ou no clique direito, e confirme.
+- Um worker iniciado por um bot sai da barra lateral quando termina; ele continua abrindo pelo cartão na conversa que o pediu.
 
 No ícone de filtro da lista você agrupa as sessões por **projeto**, **status** ou **nada**, ordena em **Manual** (arraste, ou use Alt+↑/↓) ou **Recent**, e mostra **só as ativas**.
 
@@ -64,5 +69,5 @@ Só no processo do chat, o Lynx desliga os subagents nativos do agente e acresce
 
 ## Limitações atuais
 
-- Não há hosts SSH.
+- Num projeto de um host SSH o agente roda no host, com o login de lá, e o turno continua se a conexão cair ou o app fechar. O agente delega para workers de Claude Code, Codex e OpenCode no próprio host, na mesma pasta (sem worktree própria); browser e emulador ainda não funcionam ali, e anexos são imagens ou arquivos de texto de até 500 KB.
 - O OpenCode não faz perguntas de múltipla escolha no chat.

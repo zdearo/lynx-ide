@@ -1,11 +1,8 @@
-import type { HarnessId } from "@/bindings";
 import { useConfigStore } from "@/config/config-store";
 import { agentNotification } from "@/notifications/agent-notification";
 import { sendSystemNotice } from "@/notifications/system-notification";
-import { copy } from "@/ui-copy";
 import { isAppWindowFocused } from "@/windows/window-focus";
 import { useWindowStore } from "@/windows/window-store";
-import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 export type Attention = "needsYou" | "done";
 
@@ -14,15 +11,13 @@ export type Attention = "needsYou" | "done";
  * them already, so there is nothing left unseen.
  */
 export function announce(
-  chat: { worktree: string },
-  agent: HarnessId,
+  agentName: string,
+  place: string,
   next: Attention,
-  at: { current: boolean },
+  onScreen: boolean,
 ): boolean {
   const { label } = useWindowStore.getState();
   const focused = isAppWindowFocused(label);
-  const selected =
-    useWorkspaceStore.getState().selectedWorktreePath === chat.worktree;
   const config = useConfigStore.getState().snapshot?.config.notifications;
   // Every window hears the events; one tells the system.
   if (config && label === "main") {
@@ -31,10 +26,10 @@ export function announce(
       next,
       config,
       windowActive: focused,
-      agentName: copy.chat.agents[agent as keyof typeof copy.chat.agents],
-      place: chat.worktree.split(/[/\\]/).pop() ?? chat.worktree,
+      agentName,
+      place,
     });
     if (notification) void sendSystemNotice(notification);
   }
-  return focused && selected && at.current;
+  return focused && onScreen;
 }

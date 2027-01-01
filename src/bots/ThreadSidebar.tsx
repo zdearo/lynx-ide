@@ -1,11 +1,14 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import type { BotSummary, ThreadSummary } from "@/bindings";
 import { botThread, threadOf, useBotChatStore } from "@/bots/bot-chat-store";
+import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { threadAge } from "@/bots/thread-age";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { useChatStore } from "@/chat/chat-store";
+import { isAsking } from "@/chat/chat-transcript";
+import { QuestionIcon } from "@phosphor-icons/react";
 import { SidebarSearch } from "@/components/SidebarSearch";
 import { DotsThreeIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -45,140 +48,79 @@ const text = copy.bots.threads;
 const nameOf = (thread: ThreadSummary) => thread.title || text.untitled;
 
 /**
- * The column of a bot's threads beside its chat: start one, search them, pick one, and rename or delete
- * one from the menu of its row. The newest activity comes first.
+ * A bot's threads: search them, pick one, and rename or delete one from the menu of its row. The
+ * newest activity comes first.
  */
 export function ThreadSidebar({
   bot,
   onPicked,
-  column = false,
-  searchId,
-  query,
-  onQuery,
-  onCloseSearch,
+  searchable = false,
 }: {
   bot: BotSummary;
-  searchId: string;
-  /** Undefined means the search field is closed. */
-  query?: string;
-  onQuery: (query: string) => void;
-  onCloseSearch: () => void;
-  /** Called after a thread is picked, so a column that opens over the chat can close. */
+  searchable?: boolean;
+  /** Called after a thread is picked, so a menu over the chat can close. */
   onPicked?: () => void;
-  /** A column of its own, with every thread, instead of a few under the bot's row. */
-  column?: boolean;
 }) {
   const botId = bot.id;
   const threads = useBotsStore((state) => state.threadsByBot[botId]);
   const shown = useBotsStore((state) => shownThreadOf(state, botId));
   const selectThread = useBotsStore((state) => state.selectThread);
+  const pending = useBotPreviewStore(
+    (state) =>
+      state.previews?.find((preview) => preview.bot === botId)?.pending,
+  );
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
   const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
-  const [allOpen, setAllOpen] = useState(column);
-  const searchOpen = query !== undefined;
-  const listId = useId();
-  const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (searchOpen) input.current?.focus({ preventScroll: true });
-  }, [searchOpen]);
+  const [query, setQuery] = useState("");
   // Ages stay true on a still screen.
   const now = Math.floor(useNow(30_000) / 1000);
-  const wanted = (query ?? "").trim().toLowerCase();
-  const recent = (threads ?? []).slice(0, 3);
-  const active = threads?.find((thread) => thread.id === shown);
-  if (active && !recent.some((thread) => thread.id === active.id)) {
-    recent.splice(2, 1, active);
-  }
-  const expandedList = searchOpen || allOpen;
-  const listed = expandedList
-    ? (threads ?? []).filter((thread) =>
-        nameOf(thread).toLowerCase().includes(wanted),
-      )
-    : recent;
-  const remaining = (threads?.length ?? 0) - recent.length;
+  const wanted = query.trim().toLowerCase();
+  const listed = (threads ?? []).filter((thread) =>
+    nameOf(thread).toLowerCase().includes(wanted),
+  );
 
   return (
-    <section
-      aria-label={text.title}
-      className={cn(
-        "min-w-0",
-        column
-          ? "px-2 pb-2"
-          : "mt-1 mb-2 ml-5 border-l border-sidebar-border pr-1 pl-2",
-      )}
-    >
-      <div id={searchId} hidden={!searchOpen}>
-        {searchOpen && (
-          <div className="mb-1">
-            <SidebarSearch
-              ref={input}
-              data-bot-thread-search
-              compact
-              value={query}
-              aria-label={text.search}
-              placeholder={text.search}
-              autoComplete="off"
-              onChange={(event) => onQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
-                event.preventDefault();
-                event.stopPropagation();
-                onCloseSearch();
-              }}
-            />
-          </div>
-        )}
-      </div>
-      <div
-        className={cn(
-          "min-h-0",
-          expandedList && !column && "max-h-72 overflow-y-auto",
-        )}
-      >
-        {listed.length === 0 && wanted && (
-          <p className="px-2 py-1 text-meta text-muted-foreground">
-            {text.noMatch}
-          </p>
-        )}
-        <ul
-          id={listId}
-          role="list"
-          aria-label={text.title}
-          className="grid grid-cols-1 gap-0.5"
-        >
-          {listed.map((thread) => (
-            <ThreadRow
-              key={thread.id}
-              botId={botId}
-              thread={thread}
-              age={threadAge(thread.updatedAt, now)}
-              selected={thread.id === shown}
-              onPick={() => {
-                selectThread(botId, thread.id);
-                onPicked?.();
-              }}
-              onRename={() => setRenaming(thread)}
-              onDelete={() => setDeleting(thread)}
-            />
-          ))}
-        </ul>
-      </div>
-      {!column && !searchOpen && remaining > 0 && (
-        <button
-          type="button"
-          aria-expanded={allOpen}
-          aria-controls={listId}
-          title={allOpen ? text.fewer : text.all}
-          className="mt-0.5 ml-1 inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setAllOpen((open) => !open)}
-        >
-          <CaretDownIcon
-            aria-hidden="true"
-            className={cn("size-3", allOpen && "rotate-180")}
+    <section aria-label={text.title} className="min-w-0 px-2 pb-2">
+      {searchable && (
+        <div className="mb-1">
+          <SidebarSearch
+            data-bot-thread-search
+            compact
+            value={query}
+            aria-label={text.search}
+            placeholder={text.search}
+            autoComplete="off"
+            onChange={(event) => setQuery(event.target.value)}
           />
-          {allOpen ? text.less : text.more(remaining)}
-        </button>
+        </div>
       )}
+      {listed.length === 0 && wanted && (
+        <p className="px-2 py-1 text-meta text-muted-foreground">
+          {text.noMatch}
+        </p>
+      )}
+      <ul
+        role="list"
+        aria-label={text.title}
+        className="grid max-h-72 grid-cols-1 gap-0.5 overflow-y-auto"
+      >
+        {listed.map((thread) => (
+          <ThreadRow
+            key={thread.id}
+            botId={botId}
+            thread={thread}
+            age={threadAge(thread.updatedAt, now)}
+            selected={thread.id === shown}
+            needsYou={!!pending?.includes(botThread(botId, thread.id))}
+            onPick={() => {
+              selectThread(botId, thread.id);
+              onPicked?.();
+            }}
+            onRename={() => setRenaming(thread)}
+            onDelete={() => setDeleting(thread)}
+          />
+        ))}
+      </ul>
       {renaming && (
         <RenameDialog
           botId={botId}
@@ -202,6 +144,7 @@ function ThreadRow({
   thread,
   age,
   selected,
+  needsYou,
   onPick,
   onRename,
   onDelete,
@@ -210,12 +153,18 @@ function ThreadRow({
   thread: ThreadSummary;
   age: string;
   selected: boolean;
+  needsYou: boolean;
   onPick: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const answering = useBotChatStore(
-    (state) => threadOf(state, botThread(botId, thread.id)).thinking,
+  const key = botThread(botId, thread.id);
+  const thinking = useBotChatStore((state) => threadOf(state, key).thinking);
+  // Answered by the chat core instead.
+  const busy = useChatStore((state) => state.transcripts[key]?.busy);
+  const answering = thinking || busy;
+  const asking = useChatStore((state) =>
+    state.transcripts[key]?.items.some(isAsking),
   );
   return (
     <li className="group/row relative">
@@ -236,7 +185,17 @@ function ThreadRow({
         >
           {nameOf(thread)}
         </span>
-        {answering ? (
+        {thread.main && (
+          <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta text-muted-foreground">
+            {text.main}
+          </span>
+        )}
+        {needsYou || asking ? (
+          <>
+            <QuestionIcon aria-hidden className="size-3 shrink-0 text-agent" />
+            <span className="sr-only">{copy.bots.status.needsYou}</span>
+          </>
+        ) : answering ? (
           <>
             <span
               aria-hidden="true"

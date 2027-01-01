@@ -66,6 +66,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
+import { PrivateMarker } from "@/chat/PrivateMarker";
 import { copy } from "@/ui-copy";
 
 import { TriggerDisclosure } from "@/bots/triggers/TriggerDisclosure";
@@ -80,6 +81,7 @@ const UNKNOWN_BOT: BotSummary = {
   id: "",
   name: copy.bots.chat.bot,
   color: "graphite",
+  face: null,
   provider: "claude",
   model: null,
   team: null,
@@ -854,6 +856,12 @@ const Message = memo(function Message({
   onDrained: (id: string) => void;
 }) {
   const text = copy.bots.chat;
+  if (message.private)
+    return (
+      <div data-message-id={message.id} tabIndex={-1} className="grid">
+        <PrivateMarker over={thread} bot={bot.id} {...message.private} />
+      </div>
+    );
   if (message.author === "error") {
     return (
       <div data-message-id={message.id} tabIndex={-1} className="pl-9">
@@ -1058,7 +1066,14 @@ function Reply({
   );
   return (
     <article className="flex items-start gap-3" aria-busy="true">
-      {bot && <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />}
+      {bot && (
+        <BotAvatar
+          name={bot.name}
+          seed={bot.id}
+          color={bot.color}
+          situation={hasActivity ? "tool" : "thinking"}
+        />
+      )}
       <div className={bot ? "min-w-0 flex-1" : "min-w-0 flex-1 pl-9"}>
         {bot && <div className="text-ui font-medium">{bot.name}</div>}
         <BotRunActivity thread={thread} live />

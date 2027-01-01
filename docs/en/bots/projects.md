@@ -11,11 +11,11 @@ icon: folder-git-2
 
 In **Bot → Configuration → Default project**, choose a project or **No default project**.
 
-The default is context only for requests that name no project. It **gives no access**, does not change the bot's folder and creates no worktrees. Access stays in [Permissions](./permissions.md#project-access). If the default project is no longer registered, the bot says so and asks you to pick another.
+The default is context only for requests that name no project. It does not change the bot's folder or create worktrees, and gives no access: a Claude bot already sees every project, and for ChatGPT access is in [Permissions](./permissions.md#project-access). If the default project is no longer registered, the bot says so and asks you to pick another.
 
 ## Work across more than one project
 
-In the same chat you can ask for work in different projects, as long as they were released to the bot.
+In the same chat you can ask for work in different projects. A Claude bot sees every registered one; a ChatGPT bot only the released ones.
 
 1. `bot_list_workspaces` lists the registered projects, the default and the ones the bot can access.
 2. `bot_list_workspaces` with `projectId` returns the exact worktrees and hosts (`worktree`, `hostId`) of the authorized project. A project without released access is refused.
@@ -31,7 +31,7 @@ Lynx checks the registry and the authorization before building the Team. It does
 
 ## Follow along
 
-In **Activity**, each item shows the project, checkout and host. **Open in Team** opens the team that started the task.
+In **Work**, each item shows the project, checkout and host. Open an item to read its report; **Open** goes to the worker's conversation.
 
 ## See also
 

@@ -46,6 +46,11 @@ export const browserCopy = {
       outdatedTitle: "The browser engine needs an update",
       outdatedBody:
         "The installed engine was made for another version of Lynx. Download the one that matches.",
+      hostMissingTitle: (host: string) => `${host} needs the browser engine`,
+      hostOutdatedTitle: (host: string) =>
+        `The browser engine on ${host} needs an update`,
+      hostBody: (host: string) =>
+        `The browser of this project runs on ${host}. The engine is downloaded there once and kept on that machine.`,
       install: "Download the engine",
       update: "Update the engine",
       retry: "Try the download again",

@@ -9,19 +9,12 @@ use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_models::{Repo, WorktreeDestination, WorktreeInfo};
 
 use super::{RemoteState, RemoteWorkspace, hosts::RemoteHost};
+use lynx_server::bot_rpc::HostProject;
 
-pub(crate) const WORKTREE_PREFIX: &str = "lynx-ssh://";
+pub(crate) use lynx_core::orchestration::WORKTREE_PREFIX;
 pub(crate) const PROJECT_PREFIX: &str = "lynx-ssh-project:";
 
-pub(crate) fn worktree_id_for_key(key: &str) -> Result<Option<&str>, String> {
-    if !key.starts_with("lynx-ssh:") {
-        return Ok(None);
-    }
-    key.strip_prefix(WORKTREE_PREFIX)
-        .filter(|id| Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == *id))
-        .map(Some)
-        .ok_or_else(|| "The SSH worktree identifier is invalid".to_owned())
-}
+pub(crate) use lynx_core::orchestration::worktree_id_for_key;
 
 /// Prevent forgetting the checkout between checking its identity and
 /// registering a terminal. The registry mutex is not held during SSH I/O.
@@ -86,6 +79,28 @@ impl RemoteState {
             return Ok(None);
         };
         self.workspace(id).map(Some)
+    }
+
+    /// The projects registered on `host`, as its bots delegate to them: one per repository.
+    pub(crate) fn projects_on(&self, host: &str) -> Result<Vec<HostProject>, String> {
+        let mut seen = std::collections::HashSet::new();
+        Ok(self
+            .checkouts()?
+            .into_iter()
+            .filter(|entry| entry.host_id == host)
+            .filter(|entry| seen.insert(entry.checkout.git_common_dir.clone()))
+            .map(|entry| HostProject {
+                id: entry
+                    .linked_repo_id
+                    .clone()
+                    .unwrap_or_else(|| imported_repo_id(&entry)),
+                name: entry.display_name.clone().unwrap_or_else(|| {
+                    let folder = entry.checkout.path.trim_end_matches('/').rsplit('/').next();
+                    folder.unwrap_or_default().to_owned()
+                }),
+                path: entry.checkout.path,
+            })
+            .collect())
     }
 
     pub(crate) fn project_id_for_worktree(

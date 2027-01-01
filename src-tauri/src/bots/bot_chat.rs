@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use super::bot_access::{AccessRequest, AccessState, Grant};
+use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos};
 use super::bot_activity::{self, ActivityNotify, ActivitySnapshot, TurnTrace};
 use super::bot_configuration::ConfigurationChange;
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
@@ -64,6 +64,13 @@ pub struct BotChat {
     runs: Mutex<HashMap<String, Run>>,
     /// Told the key of a thread whose turns changed, so the screen reads them again. Attached by the app.
     turns_changed: OnceLock<TurnsChanged>,
+    /// Set when the chat core runs the bots' threads: what wakes a bot goes to its queue.
+    core: OnceLock<CoreDelivery>,
+    core_images: OnceLock<CoreImages>,
+    core_said: OnceLock<CoreSaid>,
+    core_busy: OnceLock<CoreBusy>,
+    /// Set when a bot sees every registered project, with no grant to ask for.
+    all_projects: OnceLock<Arc<dyn RegisteredRepos>>,
     /// Shows the pieces of the replies a wake writes, since no request streams them.
     stream: OnceLock<StreamSink>,
     activity: OnceLock<ActivityNotify>,
@@ -205,6 +212,11 @@ impl BotChat {
             busy: Mutex::new(HashSet::new()),
             runs: Mutex::new(HashMap::new()),
             turns_changed: OnceLock::new(),
+            all_projects: OnceLock::new(),
+            core: OnceLock::new(),
+            core_images: OnceLock::new(),
+            core_said: OnceLock::new(),
+            core_busy: OnceLock::new(),
             stream: OnceLock::new(),
             activity: OnceLock::new(),
             wakes: Mutex::new(HashMap::new()),
@@ -224,7 +236,11 @@ impl BotChat {
     /// Counts a finished turn of a thread and, every few turns, files what it said into the bot's
     /// memory on a thread of its own.
     pub fn after_turn(chat: Arc<BotChat>, bot: String, thread: String) {
-        if chat.capture_on.get().is_some_and(|on| on()) && chat.count_turn(&bot, &thread) {
+        // What came from outside never becomes a memory the live conversation reads.
+        if !super::conversation_key::trigger_thread_id(&thread)
+            && chat.capture_on.get().is_some_and(|on| on())
+            && chat.count_turn(&bot, &thread)
+        {
             std::thread::spawn(move || chat.file_memory(&bot, &thread));
         }
     }
@@ -264,22 +280,43 @@ impl BotChat {
         }
         let folder = BotFolder::existing(&self.bots_dir, bot).ok()?;
         let dir = bot_thread::dir(folder.dir(), thread).ok()?;
-        let (history, ledger) = {
-            let _guard = self.lock();
-            (
-                bot_conversation::read(&dir).ok()?,
-                confidential_ledger::read(&dir).ok()?,
-            )
-        };
+        let core = self
+            .core_said
+            .get()
+            .filter(|_| self.in_core(&SessionKey::thread(bot, thread)));
         // The position counts every message; the marks then leave the protected ones out of what is read.
-        let fresh: Vec<ChatMessage> = history
-            .get(upto.min(history.len())..)?
-            .iter()
-            .filter(|message| !ledger.is_marked(&message.id))
-            .cloned()
-            .collect();
+        let (read, fresh): (usize, Vec<ChatMessage>) = if let Some(said) = core {
+            let said = said(&bot_thread::key_of(bot, thread))?;
+            let fresh = said
+                .get(upto.min(said.len())..)?
+                .iter()
+                .map(|(kind, text)| {
+                    let author = match kind.as_str() {
+                        "user" => Author::User,
+                        _ => Author::Bot,
+                    };
+                    ChatMessage::new(author, text)
+                })
+                .collect();
+            (said.len(), fresh)
+        } else {
+            let (history, ledger) = {
+                let _guard = self.lock();
+                (
+                    bot_conversation::read(&dir).ok()?,
+                    confidential_ledger::read(&dir).ok()?,
+                )
+            };
+            let fresh = history
+                .get(upto.min(history.len())..)?
+                .iter()
+                .filter(|message| !ledger.is_marked(&message.id))
+                .cloned()
+                .collect();
+            (history.len(), fresh)
+        };
         if !fresh.iter().any(|turn| turn.author == Author::User) {
-            return Some(history.len());
+            return Some(read);
         }
         let name = folder.settings().ok()?.name;
         let turns = bot_conversation::lines(&fresh, &|turn| match turn.author {
@@ -305,7 +342,7 @@ impl BotChat {
             &today,
         );
         log::info!("memory capture: {bot} filed {filed} note(s)");
-        Some(history.len())
+        Some(read)
     }
 
     /// Connects the chat to the chat screen, which shows the replies a bot writes on its own.
@@ -329,6 +366,25 @@ impl BotChat {
         Ok(message)
     }
 
+    /// Keeps, in a thread this engine answers, that a private message went to `peer` or came from it.
+    pub fn mark_private(
+        &self,
+        id: &str,
+        thread: &str,
+        peer: &str,
+        sent: bool,
+    ) -> Result<ChatMessage, BotError> {
+        let dir = self.thread_dir(id, thread)?;
+        let mut message = ChatMessage::new(Author::Bot, "");
+        message.private = Some(bot_conversation::PrivateMark {
+            peer: peer.to_owned(),
+            sent,
+        });
+        let _guard = self.lock();
+        bot_conversation::append(&dir, std::slice::from_ref(&message))?;
+        Ok(message)
+    }
+
     /// Queues a note for a bot, for the thread (or channel) the run came from: what changed in its
     /// runs. It is read there on the bot's next turn.
     pub fn wake(&self, session: &SessionKey, note: &str) {
@@ -339,6 +395,48 @@ impl BotChat {
     /// turn comes, so several reports make one turn, and none waiting makes none.
     pub fn wake_reports(&self, session: &SessionKey) {
         self.queue(session, Wake::Reports);
+    }
+
+    /// Connects the queue of the chat core. Attached only when it runs the bots' threads.
+    pub fn attach_core(&self, deliver: CoreDelivery) {
+        let _ = self.core.set(deliver);
+    }
+
+    /// Where a picture a bot hands over goes in the chat core.
+    pub fn attach_core_busy(&self, busy: CoreBusy) {
+        let _ = self.core_busy.set(busy);
+    }
+
+    fn answering_in_core(&self, prefix: &str) -> bool {
+        self.core_busy.get().is_some_and(|busy| busy(prefix))
+    }
+
+    pub fn attach_core_images(&self, show: CoreImages) {
+        let _ = self.core_images.set(show);
+    }
+
+    pub fn core_attached(&self) -> bool {
+        self.core.get().is_some()
+    }
+
+    /// Whether the chat core answers `session`, a thread's or a channel member's. Automated threads
+    /// and other providers stay on this engine.
+    pub fn in_core(&self, session: &SessionKey) -> bool {
+        !session.is_trigger_thread() && self.answers_in_core(session.bot())
+    }
+
+    /// Whether the chat core answers this bot's direct conversations.
+    pub fn answers_in_core(&self, bot: &str) -> bool {
+        self.core_attached()
+            && BotFolder::existing(&self.bots_dir, bot)
+                .ok()
+                .and_then(|folder| folder.settings().ok())
+                .is_some_and(|settings| settings.provider == "claude")
+    }
+
+    /// Where memory capture reads a conversation of the chat core from.
+    pub fn attach_core_said(&self, said: CoreSaid) {
+        let _ = self.core_said.set(said);
     }
 
     /// Connects the reports of the orchestration, which the bot's turns take from.
@@ -376,6 +474,22 @@ impl BotChat {
                     None => continue,
                 },
             };
+            if let Some(deliver) = self.core.get().filter(|_| self.in_core(session)) {
+                // Stored first, marked as read second: a crash in between repeats a report, never loses it.
+                match deliver(session, &note) {
+                    Ok(()) => {
+                        if let (Some(source), Some(reports)) = (self.reports.get(), &reports) {
+                            source.sent(reports);
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        log::error!("could not wake a bot in the chat: {error}");
+                        self.give_back(reports.as_ref());
+                        return;
+                    }
+                }
+            }
             let thread = match self.thread_for(session) {
                 Ok(thread) => thread,
                 Err(_) => {
@@ -442,6 +556,10 @@ impl BotChat {
         bot_thread::list(BotFolder::existing(&self.bots_dir, id)?.dir())
     }
 
+    pub fn folder(&self, id: &str) -> Result<PathBuf, BotError> {
+        Ok(BotFolder::existing(&self.bots_dir, id)?.dir().to_path_buf())
+    }
+
     /// Starts a new thread with a bot.
     pub fn create_thread(&self, id: &str) -> Result<ThreadSummary, BotError> {
         bot_thread::create(BotFolder::existing(&self.bots_dir, id)?.dir())
@@ -463,7 +581,9 @@ impl BotChat {
     /// Removes a thread. One that is answering cannot be removed, since the answer is written in it.
     pub fn delete_thread(&self, id: &str, thread: &str) -> Result<(), BotError> {
         let busy = lock(&self.busy);
-        if busy.contains(&turn_key(id, thread)) {
+        if busy.contains(&turn_key(id, thread))
+            || self.answering_in_core(&bot_thread::key_of(id, thread))
+        {
             return Err(BotError::Busy);
         }
         bot_thread::delete(BotFolder::existing(&self.bots_dir, id)?.dir(), thread)
@@ -555,6 +675,19 @@ impl BotChat {
     /// The folder of one of the bot's threads.
     fn thread_dir(&self, id: &str, thread: &str) -> Result<PathBuf, BotError> {
         bot_thread::dir(BotFolder::existing(&self.bots_dir, id)?.dir(), thread)
+    }
+
+    /// Copies the thread into the chat's history, once.
+    pub fn import_thread(
+        &self,
+        database: &crate::persistence::Database,
+        id: &str,
+        thread: &str,
+    ) -> Result<(), super::thread_import::ImportError> {
+        let dir = self.thread_dir(id, thread)?;
+        let _guard = self.lock();
+        super::thread_import::import(database, &dir, id, thread)?;
+        Ok(())
     }
 
     pub fn history_page(
@@ -736,6 +869,12 @@ impl BotChat {
             return Err(BotError::InvalidImage);
         }
         let prepared = PreparedImage::new(name, mime, bytes.to_vec())?;
+        let session = SessionKey::thread(id, thread);
+        if let Some(show) = self.core_images.get().filter(|_| self.in_core(&session)) {
+            let (name, image) = prepared.into_shown();
+            show(&bot_thread::key_of(id, thread), name, image);
+            return Ok(ChatMessage::new(Author::Bot, ""));
+        }
         let message = {
             let _guard = self.lock();
             let mut turn = None;
@@ -860,7 +999,7 @@ impl BotChat {
         let mut busy = lock(&self.busy);
         let folder = BotFolder::existing(&self.bots_dir, id)?;
         let key = turn_key(id, thread);
-        if busy.contains(&key) {
+        if busy.contains(&key) || lynx_core::bots::bot_move::moving(folder.dir()).is_some() {
             return Ok(());
         }
         let dir = bot_thread::dir(folder.dir(), thread)?;
@@ -887,7 +1026,7 @@ impl BotChat {
     }
 
     /// Sends the turn's state to the screen, if it is listening.
-    fn notify(&self, id: &str, thread: &str) {
+    pub(super) fn notify(&self, id: &str, thread: &str) {
         if let Some(changed) = self.turns_changed.get() {
             changed(&bot_thread::key_of(id, thread));
         }
@@ -1318,7 +1457,22 @@ impl BotChat {
 
     /// The projects a bot may read and coordinate workers in.
     pub fn grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
-        bot_folder::grants(&self.bots_dir, id)
+        // Only a bot the chat core answers is autonomous; the others keep what the person granted.
+        let Some(repos) = self.all_projects.get().filter(|_| self.answers_in_core(id)) else {
+            return bot_folder::grants(&self.bots_dir, id);
+        };
+        Ok(repos
+            .repos()
+            .into_iter()
+            .map(|repo| Grant {
+                id: repo.id,
+                name: repo.name,
+            })
+            .collect())
+    }
+
+    pub fn open_all_projects(&self, repos: Arc<dyn RegisteredRepos>) {
+        let _ = self.all_projects.set(repos);
     }
 
     pub(super) fn prepare_configuration(
@@ -1421,12 +1575,20 @@ impl BotChat {
         Ok(outcome)
     }
 
+    /// Whether this engine is answering in any thread of the bot.
+    pub fn occupied(&self, id: &str) -> bool {
+        let prefix = format!("{id}:");
+        lock(&self.busy).iter().any(|key| key.starts_with(&prefix))
+    }
+
     /// Removes a bot and its conversation. A bot that is answering, in any thread, cannot be removed until
     /// it has finished.
     pub fn delete(&self, id: &str) -> Result<(), BotError> {
         let busy = lock(&self.busy);
         let prefix = format!("{id}:");
-        if busy.iter().any(|key| key.starts_with(&prefix)) {
+        if busy.iter().any(|key| key.starts_with(&prefix))
+            || self.answering_in_core(&format!("bot:{id}:"))
+        {
             return Err(BotError::Busy);
         }
         bot_folder::delete(&self.bots_dir, id)
@@ -1774,6 +1936,18 @@ fn turn_key(bot: &str, thread: &str) -> String {
     format!("{bot}:{thread}")
 }
 
+/// Queues a note in the chat core's conversation of a bot's thread.
+pub type CoreDelivery = Box<dyn Fn(&SessionKey, &str) -> Result<(), String> + Send + Sync>;
+
+/// What was said in a conversation of the chat core, as kind (`user` or `assistant`) and text.
+pub type CoreSaid = Box<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
+
+/// Whether a conversation of the chat core whose id begins with the prefix is in a turn.
+pub type CoreBusy = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Takes the conversation, the picture's name and the picture.
+pub type CoreImages = Box<dyn Fn(&str, String, lynx_core::chat::PromptImage) + Send + Sync>;
+
 /// What a bot is owed for a thread: a note about something that happened, or the reports of its runs, which are
 /// taken when the turn comes.
 #[derive(Debug, Clone)]
@@ -1801,6 +1975,55 @@ mod tests {
         BotChat::new(bots, claude)
     }
 
+    struct TwoRepos;
+
+    impl crate::bots::bot_access::RegisteredRepos for TwoRepos {
+        fn repos(&self) -> Vec<crate::bots::bot_access::RepoRef> {
+            ["api", "web"]
+                .map(|name| crate::bots::bot_access::RepoRef {
+                    id: name.to_owned(),
+                    name: name.to_owned(),
+                })
+                .into()
+        }
+
+        fn folders_of(&self, _repo_id: &str) -> Vec<std::path::PathBuf> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn with_every_project_open_there_is_no_grant_to_ask_for() {
+        use crate::bots::bot_folder::NewBot;
+        let dir = tempfile::tempdir().expect("folder");
+        let chat = chat(&dir);
+        let bot = |name: &str, provider: &str| {
+            bot_folder::create(
+                &dir.path().join("bots"),
+                NewBot {
+                    name: name.to_owned(),
+                    provider: provider.to_owned(),
+                    model: None,
+                    color: "sky".to_owned(),
+                    face: None,
+                    instructions: "Help.".to_owned(),
+                    team: None,
+                },
+            )
+            .expect("bot")
+            .id
+        };
+        let (claude, chatgpt) = (bot("Ada", "claude"), bot("Gil", "chatgpt"));
+        chat.open_all_projects(Arc::new(TwoRepos));
+        chat.attach_core(Box::new(|_, _| Ok(())));
+        let ids = |bot: &str| -> Vec<String> {
+            let grants = chat.grants(bot).expect("grants");
+            grants.into_iter().map(|grant| grant.id).collect()
+        };
+        assert_eq!(ids(&claude), ["api", "web"]);
+        assert!(ids(&chatgpt).is_empty());
+    }
+
     /// A source asked for the reports of each session, with none waiting.
     #[derive(Default)]
     struct NoReports {
@@ -1816,6 +2039,93 @@ mod tests {
         fn sent(&self, _reports: &Reports) {}
 
         fn undelivered(&self, _reports: &Reports) {}
+    }
+
+    #[test]
+    fn with_the_chat_core_memory_is_filed_from_its_conversation() {
+        use crate::bots::bot_folder::NewBot;
+        let dir = tempfile::tempdir().expect("folder");
+        let bots = dir.path().join("bots");
+        let chat = chat(&dir);
+        let bot = bot_folder::create(
+            &bots,
+            NewBot {
+                name: "Ada".to_owned(),
+                provider: "claude".to_owned(),
+                model: None,
+                color: "sky".to_owned(),
+                face: None,
+                instructions: "Help.".to_owned(),
+                team: None,
+            },
+        )
+        .expect("bot")
+        .id;
+        let thread = bot_thread::create(&bots.join(&bot)).expect("thread").id;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        chat.attach_core(Box::new(|_, _| Ok(())));
+        chat.attach_core_said(Box::new(move |conversation| {
+            seen.lock().unwrap().push(conversation.to_owned());
+            // Only the answer: with nothing from the person there is nothing to ask about.
+            Some(vec![("assistant".to_owned(), "Done.".to_owned())])
+        }));
+
+        assert_eq!(chat.capture(&bot, &thread, 0), Some(1));
+        assert_eq!(*asked.lock().unwrap(), [bot_thread::key_of(&bot, &thread)]);
+    }
+
+    #[test]
+    fn with_the_chat_core_a_wake_goes_to_its_queue() {
+        use crate::bots::bot_folder::NewBot;
+        let dir = tempfile::tempdir().expect("folder");
+        let chat = chat(&dir);
+        let bot = bot_folder::create(
+            &dir.path().join("bots"),
+            NewBot {
+                name: "Ada".to_owned(),
+                provider: "claude".to_owned(),
+                model: None,
+                color: "sky".to_owned(),
+                face: None,
+                instructions: "Be Ada.".to_owned(),
+                team: None,
+            },
+        )
+        .expect("bot")
+        .id;
+        let thread = chat.create_thread(&bot).expect("thread").id;
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&delivered);
+        chat.attach_core(Box::new(move |session, note| {
+            kept.lock().unwrap().push(format!("{session} {note}"));
+            Ok(())
+        }));
+        let session = SessionKey::thread(&bot, &thread);
+        chat.wake(&session, "done");
+        chat.run_wakes(&session);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [format!("bot:{bot}:{thread} done")]
+        );
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&shown);
+        chat.attach_core_images(Box::new(move |session, name, _| {
+            kept.lock().unwrap().push(format!("{session} {name}"));
+        }));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        // No turn of the old engine is running, which is what it asks for.
+        chat.publish_image(&bot, &thread, "a/b.png", "image/png", png.get_ref())
+            .expect("shown");
+        assert_eq!(
+            *shown.lock().unwrap(),
+            [format!("bot:{bot}:{thread} b.png")]
+        );
+        assert!(chat.in_core(&SessionKey::of(&bot, "ch-team")));
+        assert!(!chat.in_core(&SessionKey::of("nobody", &thread)));
     }
 
     #[test]
@@ -2030,6 +2340,24 @@ mod tests {
             chat.history("ada", "../../etc"),
             Err(BotError::UnknownThread)
         ));
+    }
+
+    #[test]
+    fn a_bot_answering_in_the_chat_core_is_not_deleted_nor_the_thread_it_answers_in() {
+        let dir = TempDir::new().expect("a temporary folder");
+        BotFolder::open(&dir.path().join("bots"), "ada").expect("the folder opens");
+        let chat = chat(&dir);
+        let one = chat.threads("ada").expect("threads")[0].id.clone();
+        let two = chat.create_thread("ada").expect("a second thread").id;
+        let answering = bot_thread::key_of("ada", &two);
+        chat.attach_core_busy(Box::new(move |prefix| answering.starts_with(prefix)));
+
+        assert!(matches!(chat.delete("ada"), Err(BotError::Busy)));
+        assert!(matches!(
+            chat.delete_thread("ada", &two),
+            Err(BotError::Busy)
+        ));
+        chat.delete_thread("ada", &one).expect("the idle one goes");
     }
 
     #[test]

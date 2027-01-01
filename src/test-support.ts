@@ -81,6 +81,7 @@ export const TEST_CONFIG: AppConfig = {
     chatgpt: { enabled: false },
     decider: { enabled: false },
     memory: { capture: true },
+    lynx: { enabled: true },
   },
   browser: {
     agentAccess: "full",

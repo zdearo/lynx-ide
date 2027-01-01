@@ -1,6 +1,9 @@
 mod app_database;
-mod chat_tables;
-mod schema_migrations;
 
-pub use app_database::{AppDatabase, DatabaseError, TerminalSessionRecord};
-pub use chat_tables::{ChatPart, ChatRecord, NewChatMessage};
+pub use app_database::{AppDatabase, TerminalSessionRecord};
+#[cfg(test)]
+pub use lynx_core::storage::NewChatMessage;
+pub use lynx_core::storage::{
+    ChatActivity, ChatPage, ChatPart, ChatRecord, Database, DatabaseError, ImportedChat,
+    ImportedMessage, PRIVATE_NOTE,
+};

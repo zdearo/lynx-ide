@@ -116,6 +116,7 @@ export const botTriggers = {
   runStatus: {
     queued: "Queued",
     running: "Running",
+    held: "Waiting in Inbox",
     succeeded: "Completed",
     failed: "Failed",
     interrupted: "Interrupted",

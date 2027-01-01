@@ -77,6 +77,7 @@ impl<'a> CreateArgs<'a> {
             name: name.into(),
             instructions,
             color: "sky".into(),
+            face: None,
             provider: provider.into(),
             model: self.model.map(str::to_owned),
             team: None,

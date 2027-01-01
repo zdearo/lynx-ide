@@ -10,8 +10,10 @@ const api: RemoteApi = {
     unwrapRemote(
       commands.remoteHostSave(id ?? null, label, alias, directory || null),
     ),
-  async removeHost(id) {
-    const removed = await unwrapRemote(commands.remoteHostRemove(id));
+  async removeHost(id, stop, force) {
+    const removed = await unwrapRemote(
+      commands.remoteHostRemove(id, stop, force),
+    );
     if (removed) forgetSidebarIcon("host", id);
     return removed;
   },

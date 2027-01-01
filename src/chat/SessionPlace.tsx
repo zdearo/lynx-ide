@@ -44,7 +44,7 @@ export function SessionPlace({ worktree }: { worktree: string }) {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4 pb-[20vh]">
+    <div className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

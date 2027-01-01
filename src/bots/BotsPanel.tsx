@@ -1,30 +1,42 @@
+import { BotStatusMark } from "@/bots/BotStatus";
+import { useBotStatus } from "@/bots/use-bot-status";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react";
+  DotsThreeIcon,
+  MagnifyingGlassIcon,
+  PowerIcon,
+  PushPinIcon,
+  PushPinSlashIcon,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 import type { BotMessagePreview, BotSummary } from "@/bindings";
-import { BotAvatar } from "@/bots/BotAvatar";
+import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { ChannelDialog } from "@/bots/ChannelDialog";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
-import { ThreadSidebar } from "@/bots/ThreadSidebar";
+import { useHomeBotsStore, type PinKey } from "@/bots/home-bots-store";
+import { openBot } from "@/bots/open-bot";
+import { usePins } from "@/bots/use-pins";
 import { useBotsStore } from "@/bots/bots-store";
 import { CaretRightIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SidebarSearch } from "@/components/SidebarSearch";
+import { useConfigStore } from "@/config/config-store";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
@@ -35,44 +47,131 @@ import { ownerOfBot, windowContentFilter } from "@/windows/window-ownership";
 import { useWindowStore } from "@/windows/window-store";
 
 const rowContent =
-  "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none";
-const row = (selected: boolean) =>
+  "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left outline-none";
+// One ring around the whole row, only when the name button has focus.
+const rowFrame = (selected: boolean) =>
   cn(
-    rowContent,
-    "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
-    selected && "bg-sidebar-accent",
+    "group relative flex min-w-0 items-center rounded-md hover:bg-sidebar-accent/50 has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
+    selected && "bg-sidebar-accent hover:bg-sidebar-accent",
   );
 
-/** The Bots view: the channels to talk in, then the bots, each with its team beside it. */
+/** Pin or unpin, on the row's ⋯ and on right click. */
+function PinMenu({
+  pin,
+  name,
+  extra,
+  turnOff,
+  children,
+}: {
+  pin: PinKey;
+  name: string;
+  extra?: ReactNode;
+  /** Only the Lynx bot can be turned off. */
+  turnOff?: () => void;
+  children: (more: ReactNode) => ReactNode;
+}) {
+  const pins = usePins();
+  const pinned = pins.shown.includes(pin);
+  const text = copy.bots.pinned;
+  const entry = {
+    disabled: !pinned && pins.full,
+    onSelect: () => (pinned ? pins.unpin(pin) : pins.pin(pin)),
+    children: (
+      <>
+        {pinned ? (
+          <PushPinSlashIcon aria-hidden />
+        ) : (
+          <PushPinIcon aria-hidden />
+        )}
+        {pinned ? text.unpin : pins.full ? text.full : text.pin}
+      </>
+    ),
+  };
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div>
+          {children(
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={copy.bots.actions(name)}
+                  // Beside the panel, so it never covers the next row.
+                  tooltipSide="right"
+                  // Over the state, which gives way to it.
+                  className="absolute right-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                >
+                  <DotsThreeIcon />
+                </TooltipIconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem {...entry} />
+                {turnOff && (
+                  <DropdownMenuItem onSelect={turnOff}>
+                    <PowerIcon aria-hidden />
+                    {copy.bots.lynx.turnOff}
+                  </DropdownMenuItem>
+                )}
+                {extra && (
+                  <WindowMenu claim={{ kind: "bot", id: pin.slice(4) }} />
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>,
+          )}
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-44">
+        <ContextMenuItem {...entry} />
+        {turnOff && (
+          <ContextMenuItem onSelect={turnOff}>
+            <PowerIcon aria-hidden />
+            {copy.bots.lynx.turnOff}
+          </ContextMenuItem>
+        )}
+        {extra}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+async function turnLynxOff() {
+  const { snapshot, save } = useConfigStore.getState();
+  const config = snapshot?.config;
+  if (!config) return;
+  try {
+    await save({
+      ...config,
+      bots: { ...config.bots, lynx: { enabled: false } },
+    });
+    await useBotsStore.getState().load();
+  } catch (error) {
+    toast.error(copy.bots.lynx.turnOffFailed, {
+      description: errorMessage(error),
+    });
+  }
+}
+
+/** The Bots view: picking a bot or a channel puts its chat in the centre. */
 export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const bots = useBotsStore((state) => state.bots);
   const channels = useBotsStore((state) => state.channels);
   const selectedId = useBotsStore((state) => state.selectedId);
   const selectedChannelId = useBotsStore((state) => state.selectedChannelId);
-  const select = useBotsStore((state) => state.select);
-  const createThread = useBotsStore((state) => state.createThread);
-  const selectChannel = useBotsStore((state) => state.selectChannel);
   const load = useBotsStore((state) => state.load);
   const loadChannels = useBotsStore((state) => state.loadChannels);
   const askBotWizard = useDialogStore((state) => state.askBotWizard);
   const [creating, setCreating] = useState(false);
-  const [search, setSearch] = useState<{ botId: string; query: string } | null>(
-    null,
-  );
+  /** Undefined means the search field is closed. */
+  const [query, setQuery] = useState<string>();
   const searchId = useId();
-  const searchButton = useRef<HTMLButtonElement>(null);
   const previews = useBotPreviewStore((state) => state.previews);
-  const loadPreviews = useBotPreviewStore((state) => state.load);
-  const previewRevision = useBotPreviewStore((state) => state.revision);
   const windows = useWindowStore((state) => state.windows);
   const windowLabel = useWindowStore((state) => state.label);
   const botFilter = useMemo(
     () => windowContentFilter(windows, windowLabel).bots,
     [windows, windowLabel],
   );
-  const botsForPreview = bots?.length
-    ? JSON.stringify(bots.map(({ id }) => id).sort())
-    : null;
   const text = copy.bots;
   const channelText = text.channels;
 
@@ -88,212 +187,182 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
     );
   }, [loadChannels, channelText.loadFailed]);
 
-  useEffect(() => {
-    if (botsForPreview === null) return;
-    void loadPreviews(botsForPreview).catch(() => {
-      // Live messages still supply previews if a saved read fails.
-    });
-  }, [botsForPreview, loadPreviews, previewRevision]);
-
-  async function startThread(botId: string) {
-    try {
-      await createThread(botId);
-      setSearch((current) => (current?.botId === botId ? null : current));
-      onNavigate?.();
-    } catch (error) {
-      toast.error(text.threads.createFailed, {
-        description: errorMessage(error),
-      });
-    }
-  }
-
+  const wanted = (query ?? "").trim().toLowerCase();
+  const matches = (name: string) => name.toLowerCase().includes(wanted);
+  const shown = bots
+    ?.filter((bot) => botFilter === null || botFilter.has(bot.id))
+    .filter((bot) => matches(bot.name));
+  // Lynx's own bot stands apart, above everything.
+  const lynx = shown?.find((bot) => bot.builtin);
   // Bots of one team sit together; a bot with no team comes first.
-  const sorted = bots
-    ?.slice()
-    .filter((bot) => botFilter === null || botFilter.has(bot.id))
+  const sorted = shown
+    ?.filter((bot) => !bot.builtin)
     .sort(
       (a, b) =>
         (a.team ?? "").localeCompare(b.team ?? "") ||
         a.name.localeCompare(b.name),
     );
+  const listedChannels = (channels ?? []).filter((channel) =>
+    matches(channel.name),
+  );
 
   return (
-    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <ScrollArea className="min-h-0 flex-1 [&>div]:block!">
-        <Section
-          id="channels"
-          title={channelText.title}
-          action={
-            <TooltipIconButton
-              label={channelText.newChannel}
-              onClick={() => setCreating(true)}
-            >
-              <PlusIcon />
-            </TooltipIconButton>
-          }
-        >
-          {channels !== null && channels.length === 0 && (
-            <p className="px-3 pb-2 text-meta text-muted-foreground">
-              {channelText.none}
-            </p>
-          )}
-          <ul
-            role="list"
-            aria-label={channelText.title}
-            className="grid grid-cols-1 gap-0.5 px-2 pb-3"
-          >
-            {(channels ?? []).map((channel) => {
-              const selected = channel.id === selectedChannelId;
-              return (
-                <li key={channel.id}>
-                  <button
-                    type="button"
-                    aria-current={selected ? "true" : undefined}
-                    onClick={() => {
-                      setSearch(null);
-                      selectChannel(channel.id);
-                      onNavigate?.();
-                    }}
-                    className={row(selected)}
-                  >
-                    <span aria-hidden="true" className="text-muted-foreground">
-                      #
-                    </span>
-                    <span className="min-w-0 truncate text-ui">
-                      {channel.name}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </Section>
+    <ScrollArea className="h-full bg-sidebar text-sidebar-foreground">
+      {lynx && (
+        // Its own filled card, so it does not read as one more bot of the list.
+        <div className="m-2 mb-1 rounded-lg bg-muted/40">
+          <BotRow
+            bot={lynx}
+            selected={lynx.id === selectedId}
+            onSelect={() => openBot(lynx.id, onNavigate)}
+            saved={previews?.find((preview) => preview.bot === lynx.id)}
+            previewsLoaded={previews !== null}
+          />
+        </div>
+      )}
 
-        <Section
-          id="bots"
-          title={text.title}
-          action={
+      <Section
+        id="bots"
+        title={text.title}
+        action={
+          <>
             <TooltipIconButton
+              size="icon-xs"
+              label={text.sidebar.search}
+              aria-expanded={query !== undefined}
+              aria-controls={searchId}
+              onClick={() => setQuery(query === undefined ? "" : undefined)}
+            >
+              <MagnifyingGlassIcon />
+            </TooltipIconButton>
+            <TooltipIconButton
+              size="icon-xs"
               label={text.newBot}
               onClick={() => askBotWizard(true)}
             >
               <PlusIcon />
             </TooltipIconButton>
-          }
+          </>
+        }
+      >
+        <div id={searchId} hidden={query === undefined} className="px-2 pb-1">
+          {query !== undefined && (
+            <SidebarSearch
+              compact
+              autoFocus
+              value={query}
+              aria-label={text.sidebar.search}
+              placeholder={text.sidebar.search}
+              autoComplete="off"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setQuery(undefined);
+              }}
+            />
+          )}
+        </div>
+        {bots?.every((bot) => bot.builtin) && (
+          <p className="px-3 pb-2 text-meta text-muted-foreground">
+            {text.none}
+          </p>
+        )}
+        {sorted && sorted.length > 0 && (
+          <ul
+            role="list"
+            aria-label={text.title}
+            className="grid grid-cols-1 gap-0.5 px-2 pb-1"
+          >
+            {sorted.map((bot) => (
+              <li key={bot.id}>
+                <BotRow
+                  bot={bot}
+                  selected={bot.id === selectedId}
+                  onSelect={() => openBot(bot.id, onNavigate)}
+                  saved={previews?.find((preview) => preview.bot === bot.id)}
+                  previewsLoaded={previews !== null}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section
+        id="channels"
+        title={channelText.title}
+        action={
+          <TooltipIconButton
+            size="icon-xs"
+            label={channelText.newChannel}
+            onClick={() => setCreating(true)}
+          >
+            <PlusIcon />
+          </TooltipIconButton>
+        }
+      >
+        {channels !== null && channels.length === 0 && (
+          <p className="px-3 pb-2 text-meta text-muted-foreground">
+            {channelText.none}
+          </p>
+        )}
+        <ul
+          role="list"
+          aria-label={channelText.title}
+          className="grid grid-cols-1 gap-0.5 px-2 pb-1"
         >
-          {bots !== null && bots.length === 0 && (
-            <p className="px-3 pb-2 text-meta text-muted-foreground">
-              {text.none}
-            </p>
-          )}
-          {sorted && sorted.length > 0 && (
-            <ul
-              role="list"
-              aria-label={text.title}
-              className="grid grid-cols-1 gap-0.5 px-2 pb-3"
-            >
-              {sorted.map((bot) => {
-                const selected = bot.id === selectedId;
-                const ownSearch = search?.botId === bot.id ? search : null;
-                return (
-                  <li key={bot.id}>
-                    <BotRow
-                      bot={bot}
-                      selected={selected}
-                      onSelect={() => {
-                        const windowState = useWindowStore.getState();
-                        const owner = ownerOfBot(windowState.windows, bot.id);
-                        if (owner !== windowState.label) {
-                          void windowState
-                            .focus(owner)
-                            .catch((error: unknown) => {
-                              toast.error(copy.windows.showFailed, {
-                                description: errorMessage(error),
-                              });
-                            });
-                          return;
-                        }
-                        if (!selected) setSearch(null);
-                        select(bot.id);
-                        onNavigate?.();
-                      }}
-                      saved={previews?.find(
-                        (preview) => preview.bot === bot.id,
-                      )}
-                      previewsLoaded={previews !== null}
-                      actions={
-                        selected && (
-                          <>
-                            <TooltipIconButton
-                              ref={searchButton}
-                              label={
-                                ownSearch
-                                  ? text.threads.hideSearch
-                                  : text.threads.showSearch
-                              }
-                              aria-expanded={!!ownSearch}
-                              aria-controls={searchId}
-                              className="text-muted-foreground"
-                              onClick={() =>
-                                setSearch(
-                                  ownSearch
-                                    ? null
-                                    : { botId: bot.id, query: "" },
-                                )
-                              }
-                            >
-                              <MagnifyingGlassIcon />
-                            </TooltipIconButton>
-                            <TooltipIconButton
-                              label={text.threads.newThread}
-                              className="text-muted-foreground"
-                              onClick={() => void startThread(bot.id)}
-                            >
-                              <PlusIcon />
-                            </TooltipIconButton>
-                          </>
-                        )
-                      }
-                    />
-                    {selected && (
-                      <ThreadSidebar
-                        bot={bot}
-                        onPicked={onNavigate}
-                        searchId={searchId}
-                        query={ownSearch?.query}
-                        onQuery={(query) => setSearch({ botId: bot.id, query })}
-                        onCloseSearch={() => {
-                          setSearch(null);
-                          searchButton.current?.focus({ preventScroll: true });
+          {listedChannels.map((channel) => {
+            const selected = channel.id === selectedChannelId;
+            return (
+              <li key={channel.id}>
+                <PinMenu pin={`channel:${channel.id}`} name={channel.name}>
+                  {(more) => (
+                    <div className={rowFrame(selected)}>
+                      <button
+                        type="button"
+                        aria-current={selected ? "true" : undefined}
+                        onClick={() => {
+                          useHomeBotsStore.getState().showChannel(channel.id);
+                          onNavigate?.();
                         }}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Section>
-      </ScrollArea>
+                        className={cn(rowContent, "h-7")}
+                      >
+                        {/* As wide as a bot's face, so the names line up. */}
+                        <span
+                          aria-hidden="true"
+                          className="w-8 shrink-0 text-center text-muted-foreground"
+                        >
+                          #
+                        </span>
+                        <span className="min-w-0 flex-1 truncate pr-6 text-ui">
+                          {channel.name}
+                        </span>
+                      </button>
+                      {more}
+                    </div>
+                  )}
+                </PinMenu>
+              </li>
+            );
+          })}
+        </ul>
+      </Section>
 
       {creating && bots !== null && (
         <ChannelDialog bots={bots} onClose={() => setCreating(false)} />
       )}
-    </div>
+    </ScrollArea>
   );
 }
 
 function BotRow({
   bot,
   selected,
-  actions,
   onSelect,
   saved,
   previewsLoaded,
 }: {
   bot: BotSummary;
   selected: boolean;
-  actions?: ReactNode;
   onSelect: () => void;
   saved?: BotMessagePreview;
   previewsLoaded: boolean;
@@ -310,6 +379,9 @@ function BotRow({
           status?.phase === "answering" && status.author === bot.id,
       ),
   );
+  const status = useBotStatus(bot.id);
+  const state =
+    status && status !== "ready" ? status : answering ? "working" : null;
   const live = useBotChatStore((state) => {
     const prefix = `bot:${bot.id}:`;
     let latest;
@@ -334,47 +406,39 @@ function BotRow({
       : null;
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div
-          className={cn(
-            // Draw one ring around the whole row only when the name button has focus.
-            "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md hover:bg-sidebar-accent has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
-            selected && "bg-sidebar-accent",
-          )}
-        >
+    <PinMenu
+      pin={`bot:${bot.id}`}
+      name={bot.name}
+      turnOff={bot.builtin ? () => void turnLynxOff() : undefined}
+      extra={
+        <WindowMenu claim={{ kind: "bot", id: bot.id }} variant="context" />
+      }
+    >
+      {(more) => (
+        <div className={rowFrame(selected)}>
           <button
             type="button"
             aria-label={bot.name}
-            aria-describedby={[
-              answering && statusId,
-              bot.team && teamId,
-              previewId,
-            ]
+            aria-describedby={[state && statusId, bot.team && teamId, previewId]
               .filter(Boolean)
               .join(" ")}
             aria-current={selected ? "true" : undefined}
             onClick={onSelect}
-            className={cn(rowContent, "min-h-12")}
+            className={cn(rowContent, "min-h-11 py-1")}
           >
-            <BotAvatar
+            <LiveBotAvatar
               name={bot.name}
               seed={bot.id}
+              face={bot.face}
               color={bot.color}
               size="md"
-              working={answering}
             />
-            <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="grid min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-ui font-medium">
+                <span className="min-w-0 flex-1 truncate text-ui">
                   {bot.name}
                 </span>
                 {owner !== windowLabel && <WindowOwnerBadge owner={owner} />}
-                {answering && (
-                  <span id={statusId} className="sr-only">
-                    {text.working}
-                  </span>
-                )}
                 {bot.team && (
                   <span
                     id={teamId}
@@ -391,16 +455,14 @@ function BotRow({
                 {summary}
               </span>
             </span>
+            <span className="grid w-6 shrink-0 justify-items-center group-focus-within:invisible group-hover:invisible">
+              {state && <BotStatusMark id={statusId} status={state} iconOnly />}
+            </span>
           </button>
-          {actions && (
-            <div className="flex shrink-0 items-center pr-1.5">{actions}</div>
-          )}
+          {more}
         </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent className="min-w-44">
-        <WindowMenu claim={{ kind: "bot", id: bot.id }} variant="context" />
-      </ContextMenuContent>
-    </ContextMenu>
+      )}
+    </PinMenu>
   );
 }
 
@@ -436,8 +498,8 @@ function Section({
   }
 
   return (
-    <section className="pt-3">
-      <div className="flex h-7 items-center gap-1 px-2">
+    <section>
+      <div className="flex h-9 items-center gap-0.5 pr-2 pl-2">
         <h2 className="min-w-0 flex-1">
           <button
             type="button"
@@ -448,17 +510,18 @@ function Section({
                 ? copy.bots.sidebar.collapse(title)
                 : copy.bots.sidebar.expand(title)
             }
-            className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-meta font-medium text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/title flex h-7 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-left text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             onClick={toggle}
           >
+            <span className="truncate">{title}</span>
             <CaretRightIcon
               aria-hidden="true"
               className={cn(
                 "size-3 shrink-0 motion-safe:transition-transform",
-                expanded && "rotate-90",
+                expanded &&
+                  "rotate-90 opacity-0 group-hover/title:opacity-100 group-focus-visible/title:opacity-100",
               )}
             />
-            <span className="truncate">{title}</span>
           </button>
         </h2>
         {action}

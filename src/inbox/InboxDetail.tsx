@@ -1,6 +1,12 @@
+import type { HeldTrigger } from "@/bindings";
+import { useHeldTriggerStore } from "@/bots/triggers/held-triggers-store";
+import { toast } from "sonner";
 import { useEffect, useRef } from "react";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 
+import { BotDecisions } from "@/bots/BotDecisions";
+import { botOfChat, channelOfChat } from "@/chat/chat-store";
+import { pairOf } from "@/chat/chat-transcript";
 import { PermissionCard } from "@/chat/PermissionCard";
 import { QuestionCard } from "@/chat/QuestionCard";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
@@ -35,6 +41,8 @@ export function InboxDetail({ selected }: { selected: string }) {
   useEffect(() => view.current?.focus(), [selected]);
 
   if (!item) return null;
+  // Where opening it takes the person: the conversation, not the worker inside it.
+  const origin = item.origin ?? item.chatId;
   const move = (step: number) => {
     const next = items[index + step];
     if (next) useInboxStore.getState().select(next.key);
@@ -86,7 +94,20 @@ export function InboxDetail({ selected }: { selected: string }) {
               </span>
             </p>
           </header>
-          {item.permission ? (
+          {item.held ? (
+            <p className="text-ui text-muted-foreground">
+              {copy.inbox.held.explain(item.held.repository, item.held.sender)}
+            </p>
+          ) : item.limit ? (
+            <p className="text-ui text-muted-foreground">
+              {copy.inbox.privateLimit.explain}
+            </p>
+          ) : item.decisions ? (
+            <BotDecisions
+              bot={botOfChat(item.chatId!)!}
+              thread={item.chatId!}
+            />
+          ) : item.permission ? (
             <PermissionCard chat={item.chatId!} item={item.permission} />
           ) : item.question ? (
             <QuestionCard chat={item.chatId!} item={item.question} />
@@ -96,12 +117,27 @@ export function InboxDetail({ selected }: { selected: string }) {
             </p>
           )}
           <div className="flex flex-wrap gap-2">
+            {item.held && <HeldActions item={item.held} />}
             <Button
+              className={item.held ? "hidden" : undefined}
               variant={item.permission ? "outline" : "default"}
-              onClick={() => revealInProject(item.worktree, item)}
+              onClick={() =>
+                revealInProject(item.worktree, {
+                  sessionId: item.sessionId,
+                  chatId: origin,
+                })
+              }
             >
               <ArrowSquareOutIcon aria-hidden />
-              {item.permission ? copy.inbox.openProject : copy.inbox.openAgent}
+              {origin && pairOf(channelOfChat(origin) ?? "")
+                ? copy.inbox.privateLimit.open
+                : origin && channelOfChat(origin)
+                  ? copy.inbox.openChannel
+                  : origin && botOfChat(origin)
+                    ? copy.inbox.openBot
+                    : item.permission
+                      ? copy.inbox.openProject
+                      : copy.inbox.openAgent}
             </Button>
             {item.kind === "done" && item.sessionId && (
               <Button
@@ -116,6 +152,22 @@ export function InboxDetail({ selected }: { selected: string }) {
           </div>
         </article>
       </div>
+    </>
+  );
+}
+
+function HeldActions({ item }: { item: HeldTrigger }) {
+  const decide = (action: "run" | "dismiss") =>
+    void useHeldTriggerStore
+      .getState()
+      .decide(item, action)
+      .catch(() => toast.error(copy.inbox.held.failed));
+  return (
+    <>
+      <Button onClick={() => decide("run")}>{copy.inbox.held.run}</Button>
+      <Button variant="ghost" onClick={() => decide("dismiss")}>
+        {copy.inbox.held.dismiss}
+      </Button>
     </>
   );
 }

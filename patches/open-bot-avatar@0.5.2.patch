@@ -1,0 +1,84 @@
+diff --git a/node_modules/open-bot-avatar/.bun-tag-eaf968bea7ae3229 b/.bun-tag-eaf968bea7ae3229
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/dist/eyes.js b/dist/eyes.js
+index 5b8483d3f35826b444817aea907466a6a370686e..987122db14002039ade4c93d35c74bed5b9822c7 100644
+--- a/dist/eyes.js
++++ b/dist/eyes.js
+@@ -77,8 +77,9 @@ function arc(e) {
+ }
+ /** The slit: a thin capsule lying almost flat, both eyes tipped the same way; a blink thins it. */
+ function slit(e) {
+-    const length = e.w * SLIT.length, thick = e.w * SLIT.thick * clamp(e.open / e.h, 0.3, 1);
+-    const cos = Math.cos(SLIT.tip), sin = Math.sin(SLIT.tip);
++    const length = e.w * SLIT.length, thick = e.w * (e.tip ? 0.75 : SLIT.thick) * clamp(e.open / e.h, 0.3, 1);
++    const tip = e.tip || SLIT.tip;
++    const cos = Math.cos(tip), sin = Math.sin(tip);
+     return pill(0, 0, length, thick).map(([x, y]) => [e.x + x * cos - y * sin, e.y + x * sin + y * cos]);
+ }
+ /** Whether a look is exactly the plain pill or exactly the happy arc: those are drawn as before. */
+diff --git a/dist/render.js b/dist/render.js
+index 64d82cef4533b9205de687470e50123b3e2686b8..8be4f75ad7b47c34cb8115460be367f4888b28f1 100644
+--- a/dist/render.js
++++ b/dist/render.js
+@@ -297,16 +297,19 @@ function eyeStates(p, pose) {
+     const dx = pose.gazeX * (pose.gazeX >= 0 ? r.right : r.left) * GAZE_X * s;
+     const dy = pose.gazeY * (pose.gazeY >= 0 ? r.down : r.up) * GAZE_Y * s;
+     const centers = eyeCenters(p.def.eyes);
+-    const plain = plainLook(pose.eyes);
++    const tilt = p.def.eyes.tilt;
++    // Tilted eyes are straight slits, whatever the state says, unless it is a happy arc.
++    const look = tilt ? { arc: pose.eyes.arc, slit: 1 - pose.eyes.arc } : pose.eyes;
++    const plain = plainLook(look);
+     return [0, 1].map((i) => {
+         const squint = i === 0 ? pose.squintL : pose.squintR;
+         const open = Math.max(h * Math.max(0.09, (1 - pose.blink) * (1 - squint * 0.4)), w * 0.55);
+-        return { x: centers[i][0], y: centers[i][1], w, h, dx, dy, open, shift: (h - open) * 0.18, look: pose.eyes, plain };
++        return { x: centers[i][0], y: centers[i][1], w, h, dx, dy, open, shift: (h - open) * 0.18, look, plain, tip: tilt ? tilt * (i === 0 ? 1 : -1) : 0 };
+     });
+ }
+ /** Where an eye is drawn: with its gaze offset, or without it where a transform applies the gaze. */
+ function eyeSpot(e, gaze) {
+-    return { x: e.x + (gaze ? e.dx : 0), y: e.y + (gaze ? e.dy : 0), w: e.w, h: e.h, open: e.open, shift: e.shift };
++    return { x: e.x + (gaze ? e.dx : 0), y: e.y + (gaze ? e.dy : 0), w: e.w, h: e.h, open: e.open, shift: e.shift, tip: e.tip };
+ }
+ function happyArc(e) {
+     const ex = e.x + e.dx, ey = e.y + e.dy;
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 9159ce330c786d85717cd052fa6a3e115c2ad155..6834d7bb3a919c3901462678bd2556dba819524e 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -15,6 +15,8 @@ export interface AvatarEyes {
+     spacing: number;
+     /** 1 = each neutral eye is ~4 units wide and ~11 units tall. */
+     scale: number;
++    /** Radians. Tilted eyes are straight slits, mirrored: positive frowns. */
++    tilt?: number;
+ }
+ export interface AvatarDefinition {
+     version: 1;
+diff --git a/dist/validate.js b/dist/validate.js
+index b5da5a2dbd6d023adda08831747112d6d9f8e3de..9ad0897735f78ecde511f7237a382d93629cb7e3 100644
+--- a/dist/validate.js
++++ b/dist/validate.js
+@@ -203,13 +203,19 @@ export function validateAvatar(input) {
+     else {
+         const e = input.eyes;
+         for (const k of Object.keys(e))
+-            if (!EYE_KEYS.includes(k))
++            if (!EYE_KEYS.includes(k) && k !== 'tilt')
+                 errors.push(`unknown field "eyes.${k}" (allowed: ${EYE_KEYS.join(', ')})`);
+         const bad = EYE_KEYS.filter((k) => !num(e[k]));
+         if (bad.length)
+             errors.push(`eyes.${bad.join(', eyes.')} must be finite numbers`);
+         else {
+             eyes = { x: e.x, y: e.y, spacing: e.spacing, scale: e.scale };
++            if (e.tilt !== undefined) {
++                if (!Number.isFinite(e.tilt) || Math.abs(e.tilt) > 0.8)
++                    errors.push('eyes.tilt must be from -0.8 to 0.8');
++                else
++                    eyes.tilt = e.tilt;
++            }
+             if (eyes.scale < 0.6 || eyes.scale > 1.8)
+                 errors.push(`eyes.scale ${eyes.scale} out of range 0.6..1.8`);
+             const minSpacing = EYE_W * eyes.scale * 1.75;

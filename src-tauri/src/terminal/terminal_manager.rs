@@ -1359,6 +1359,37 @@ impl TerminalManager {
         self.close_restorable(id)
     }
 
+    /// Drops the tabs of a machine being removed. Nothing is sent to it: what still runs there
+    /// keeps running.
+    pub(crate) fn forget_ssh_in(&self, worktree: &str) {
+        let mut ids: Vec<String> = self
+            .sessions()
+            .iter()
+            .filter(|(_, session)| session.info().worktree_path == worktree)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.extend(
+            self.restorable()
+                .values()
+                .filter(|record| record.worktree_path == worktree)
+                .map(|record| record.id.clone()),
+        );
+        for id in ids {
+            let session = self.sessions().remove(&id);
+            if let Some(session) = session {
+                session.mark_ssh_closed();
+                self.inner.hooks.unregister(&id);
+                self.inner.owners.remove(&id);
+                session.terminate();
+            }
+            self.restorable().remove(&id);
+            if let Err(error) = self.forget_ssh_record(&id) {
+                log::warn!("could not forget a remote terminal: {error}");
+            }
+            self.inner.sink.closed(&id);
+        }
+    }
+
     /// Expired one-task terminals are closed without ever reattaching their streams.
     pub(crate) fn expire_one_task(&self, id: &str) -> Result<(), TerminalError> {
         match self.close_and_announce(id) {

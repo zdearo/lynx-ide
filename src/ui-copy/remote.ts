@@ -5,14 +5,8 @@ export const remoteCopy = {
   showHosts: "Show hosts",
   hideHosts: "Hide hosts",
   actions: "Remote actions",
-  hostName: "Display name",
-  hostNamePlaceholder: "Gaming PC",
-  alias: "SSH alias",
-  aliasPlaceholder: "gaming-pc",
   addHost: "Add host",
   setup: {
-    step: (step: 1 | 2) => `Step ${step} of 2`,
-    continue: "Continue",
     back: "Back",
     title: "Prepare host",
     description: (alias: string) =>
@@ -64,15 +58,7 @@ export const remoteCopy = {
       unavailable: "Could not run",
     },
   },
-  hostExample:
-    "Use a trusted host from your SSH config. Lynx uses your existing SSH key and does not ask for passwords.",
   addFirstHost: "Add an SSH host to develop on another machine.",
-  removeHost: "Forget host",
-  removeHostTitle: "Forget this SSH host?",
-  removeHostOnlyDescription:
-    "Lynx forgets this host and disconnects its shell and tunnels. Files and shell sessions on the host are not deleted.",
-  hostHasProjects: "Remove this host’s shortcuts in Projects first.",
-  checkHost: "Check connection",
   hostCheck: "Lynx Server connection",
   serverDirectory: "Server directory",
   serverDirectoryPlaceholder: "/opt/lynx",
@@ -144,7 +130,7 @@ export const remoteCopy = {
   worktreePreview: "Preview…",
   worktreePreviewTitle: (name: string) => `Preview ${name}`,
   worktreePreviewBody:
-    "Ports open on the SSH host by this worktree’s processes. Opening one forwards it through the host connection and shows it here.",
+    "Ports open on the SSH host by this worktree’s processes. Opening one loads it in a browser running on that machine, shown here.",
   worktreePreviewLoading: "Looking for open ports…",
   worktreePreviewNone: "No port is open in this worktree.",
   worktreePreviewFailed: "Could not look for open ports",

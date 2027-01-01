@@ -128,7 +128,10 @@ export const BotMessageImage = memo(function BotMessageImage({
             />
           </button>
           <Dialog open={open} onOpenChange={setOpen}>
-            <DialogContent className="max-h-[90vh] w-fit min-w-64 overflow-auto sm:max-w-4xl">
+            <DialogContent
+              showCloseButton={false}
+              className="max-h-[90vh] w-fit min-w-64 overflow-auto sm:max-w-4xl"
+            >
               <DialogTitle className="break-all">{image.name}</DialogTitle>
               <DialogDescription>{text.imagePreview}</DialogDescription>
               <img

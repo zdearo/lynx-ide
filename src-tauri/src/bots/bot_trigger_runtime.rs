@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -17,15 +17,18 @@ use super::bot_catalog::{BotCatalog, CatalogRead};
 use super::bot_chat::BotChat;
 use super::bot_folder::BotFolder;
 use super::bot_thread;
+use super::bot_trigger_admission as admission;
 use super::bot_triggers::{BotTriggers, TriggerJob, TriggerStatus};
 use super::conversation_key::SessionKey;
 use super::trigger_checks::CheckProfile;
 use crate::agents::hook_hub::ToolHandler;
+use crate::chat::triggered_chat::Starter;
 
 const EVENT: &str = "bot_trigger_event";
 const PULL: &str = "bot_trigger_read_pull_request";
 const CHECK: &str = "bot_trigger_run_check";
 const POST: &str = "bot_trigger_publish_review";
+const CODE: &str = "bot_trigger_change_code";
 const MAX_PRIVATE_CONFIG: u64 = 96 * 1024;
 
 #[derive(Default, Deserialize)]
@@ -63,6 +66,9 @@ pub struct TriggerRuntime {
     repos: Arc<dyn RegisteredRepos>,
     active: Mutex<HashMap<String, Arc<TriggerJob>>>,
     used_checks: Mutex<HashSet<String>>,
+    /// Executions that started a code change: one each.
+    changed: Mutex<HashSet<String>>,
+    starter: OnceLock<Starter>,
 }
 
 impl TriggerRuntime {
@@ -79,7 +85,13 @@ impl TriggerRuntime {
             repos,
             active: Mutex::new(HashMap::new()),
             used_checks: Mutex::new(HashSet::new()),
+            changed: Mutex::new(HashSet::new()),
+            starter: OnceLock::new(),
         }
+    }
+
+    pub fn attach_starter(&self, starter: Starter) {
+        let _ = self.starter.set(starter);
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -134,6 +146,9 @@ impl TriggerRuntime {
                             used.remove(&work.id);
                         }
                         let _ = runtime.triggers.finish(&work, status.0, status.1);
+                        if status.0 == TriggerStatus::Held {
+                            runtime.triggers.connections().notify_changed(&work.bot);
+                        }
                         if let Ok(mut active) = runtime.active.lock() {
                             active.remove(&work_key);
                         }
@@ -161,6 +176,11 @@ impl TriggerRuntime {
                 TriggerStatus::Skipped,
                 Some("The trigger, bot or source is no longer active."),
             );
+        }
+        if let Err(reason) = admission::admit(&job.event, |repository, login| {
+            admission::can_write(repository, login, None)
+        }) {
+            return (TriggerStatus::Held, Some(reason));
         }
         let Ok(folder) = BotFolder::existing(self.triggers.bots_dir(), &job.bot) else {
             return (
@@ -190,18 +210,37 @@ impl TriggerRuntime {
                 Some("The trigger was changed before the bot could start."),
             );
         }
-        let input = super::bot_triggers::prompt(&job.config, &job.event, folder.dir());
+        let input = super::bot_triggers::prompt(
+            self.triggers.skills(),
+            &job.config,
+            &job.event,
+            folder.dir(),
+        );
         let Ok(input) = input else {
             return (
                 TriggerStatus::Failed,
                 Some("The configured trigger skill or instruction is unavailable."),
             );
         };
-        match self
+        let input = format!("{input}\n\n{}", admission::RULES);
+        let answered = self
             .chat
-            .send_turn(&job.bot, &thread.id, &job.id, &input, &mut |_| {})
-        {
-            Ok(reply) if reply.ok => (TriggerStatus::Succeeded, None),
+            .send_turn(&job.bot, &thread.id, &job.id, &input, &mut |_| {});
+        let changed = self
+            .changed
+            .lock()
+            .is_ok_and(|mut changed| changed.remove(&job.id));
+        match answered {
+            Ok(reply) if reply.ok => {
+                // Nothing new: no conversation and no notice.
+                if !changed && admission::is_silent(&reply.text) {
+                    if self.chat.delete_thread(&job.bot, &thread.id).is_ok() {
+                        let _ = self.triggers.forget_conversation(job);
+                    }
+                    self.chat.notify(&job.bot, &thread.id);
+                }
+                (TriggerStatus::Succeeded, None)
+            }
             _ => (
                 TriggerStatus::Failed,
                 Some(
@@ -315,8 +354,49 @@ impl TriggerRuntime {
                 serde_json::to_string(&result).map_err(|_| "Could not read test results.".into())
             }
             POST => self.publish(&job, args),
+            CODE => self.change_code(&job, args),
             _ => Err("That tool is not available during a triggered turn.".into()),
         }
+    }
+
+    fn change_code(&self, job: &TriggerJob, args: Value) -> Result<String, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Change {
+            task: String,
+        }
+        let input: Change =
+            serde_json::from_value(args).map_err(|_| "Say the task, and nothing else.")?;
+        let task = input.task.trim();
+        if task.is_empty() {
+            return Err("Say what must change.".into());
+        }
+        let repository = admission::code_repository(&job.event)?;
+        let project = admission::project_of(self.repos.as_ref(), repository)
+            .ok_or("No single registered project has this repository as its origin.")?;
+        let starter = self
+            .starter
+            .get()
+            .ok_or("This runner cannot change code.")?;
+        if !self.triggers.valid_job(job) {
+            return Err("This trigger or its connection is no longer enabled.".into());
+        }
+        if !self
+            .changed
+            .lock()
+            .map_err(|_| "The run registry is unavailable.")?
+            .insert(job.id.clone())
+        {
+            return Err("This execution already started its one code change.".into());
+        }
+        let name = format!(
+            "lynx-trigger-{}",
+            job.id.chars().take(8).collect::<String>()
+        );
+        let worktree = starter(&project, &name, &admission::task(repository, task))?;
+        Ok(format!(
+            "An agent started in the new worktree {worktree}. The person follows it and answers what it asks; you will not hear from it."
+        ))
     }
 
     fn publish(&self, job: &Arc<TriggerJob>, args: Value) -> Result<String, String> {
@@ -480,6 +560,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             CHECK,
             "Run the owner's preconfigured test profile for this PR's exact commit. Do not claim tests ran unless the tool reports a result.",
             empty,
+        ),
+        def(
+            CODE,
+            "Ask an agent to change code for this event, in a new worktree and branch of its repository. It asks the person before commands, network and secrets. Once per execution; its result does not come back to you.",
+            json!({
+                "type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false
+            }),
         ),
         def(
             POST,

@@ -1,0 +1,622 @@
+//! Bots that live on an SSH host. The app keeps which ones it knows, passes on what the person
+//! does, and follows the host's event log for the conversations it has read. On screen a host's bot
+//! is `<bot>@<host>`, so its conversation is `bot:<bot>@<host>:<thread>`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use lynx_core::bots::bot_connections::{ConnectionAction, ConnectionUpdate};
+use lynx_core::bots::bot_memory::MemoryView;
+use lynx_core::bots::bot_move::MoveRequest;
+use lynx_core::bots::bot_triggers::{BotTriggerView, HeldTrigger, TriggerRequest};
+use lynx_core::private_file;
+use lynx_server::bot_rpc::{
+    BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostThread,
+    HostUpdate,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+use uuid::Uuid;
+
+use super::bot_folder::{BotDetail, BotSummary, NewBot};
+use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
+use super::bots_events::RemoteChatReset;
+use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
+use crate::error::AppError;
+use crate::persistence::{ChatActivity, ChatPage};
+use crate::remote::RemoteState;
+use crate::unix_secs::UnixSecs;
+
+/// The conversation every bot starts with.
+const THREAD: &str = "main";
+const WAIT_MS: u32 = 15_000;
+const RETRY: Duration = Duration::from_secs(3);
+
+/// The bot and the host of a `<bot>@<host>` id; none for a bot of this machine.
+pub fn split(bot: &str) -> Option<(&str, &str)> {
+    bot.split_once('@')
+}
+
+/// The host and its own name for a conversation of the screen; none for one of this machine.
+pub fn route(session: &str) -> Option<(String, String)> {
+    let (id, thread) = session.strip_prefix("bot:")?.split_once(':')?;
+    let (bot, host) = split(id)?;
+    Some((host.to_owned(), format!("bot:{bot}:{thread}")))
+}
+
+fn shown(host: &str, session: &str) -> String {
+    match session
+        .strip_prefix("bot:")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        Some((bot, thread)) => format!("bot:{bot}@{host}:{thread}"),
+        None => session.to_owned(),
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Known {
+    host: String,
+    bot: BotSummary,
+    /// What the host said last, for the list before any conversation is open.
+    #[serde(default)]
+    latest: Option<HostPreview>,
+    /// Its conversations that waited for the person when last asked.
+    #[serde(default)]
+    waiting: Vec<String>,
+}
+
+struct Follow {
+    epoch: Uuid,
+    /// Per conversation of the host, the last event the screen has.
+    after: HashMap<String, u64>,
+}
+
+pub struct HostBots {
+    file: PathBuf,
+    known: Mutex<Vec<Known>>,
+    /// Of the hosts being followed, each with its thread.
+    follows: Mutex<HashMap<String, Follow>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl HostBots {
+    pub fn new(file: PathBuf) -> Self {
+        let known = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            file,
+            known: Mutex::new(known),
+            follows: Mutex::default(),
+        }
+    }
+
+    fn save(&self, known: &[Known]) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec_pretty(known)
+            .map_err(|error| AppError::TaskFailed(error.to_string()))?;
+        private_file::write(&self.file, &bytes)
+            .map_err(|error| AppError::TaskFailed(error.to_string()))
+    }
+}
+
+fn call<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    host: &str,
+    request: BotRequest,
+) -> Result<T, AppError> {
+    app.state::<Arc<RemoteState>>()
+        .bot_call(host, request)
+        .map_err(AppError::TaskFailed)
+}
+
+/// As the list shows it: its machine where a bot of this one shows its team.
+fn listed(host: &str, label: String, bot: BotSummary) -> BotSummary {
+    BotSummary {
+        id: format!("{}@{host}", bot.id),
+        team: Some(label),
+        ..bot
+    }
+}
+
+/// The bots of the hosts still registered, without asking them.
+pub fn summaries(app: &AppHandle) -> Vec<BotSummary> {
+    let remote = app.state::<Arc<RemoteState>>();
+    let known = lock(&app.state::<Arc<HostBots>>().known).clone();
+    known
+        .into_iter()
+        .filter_map(|known| {
+            let label = remote.host_label(&known.host)?;
+            Some(listed(&known.host, label, known.bot))
+        })
+        .collect()
+}
+
+pub fn create(app: &AppHandle, host: &str, bot: NewBot) -> Result<BotSummary, AppError> {
+    let label = app
+        .state::<Arc<RemoteState>>()
+        .host_label(host)
+        .ok_or(AppError::ChangeRefused("That SSH host is not registered"))?;
+    let made: BotSummary = call(app, host, BotRequest::Create { bot })?;
+    let store = app.state::<Arc<HostBots>>();
+    let mut known = lock(&store.known);
+    known.push(Known {
+        host: host.to_owned(),
+        bot: made.clone(),
+        latest: None,
+        waiting: Vec::new(),
+    });
+    store.save(&known)?;
+    Ok(listed(host, label, made))
+}
+
+pub fn delete(app: &AppHandle, host: &str, bot: &str) -> Result<(), AppError> {
+    let _: Value = call(app, host, BotRequest::Delete { id: bot.to_owned() })?;
+    let store = app.state::<Arc<HostBots>>();
+    if let Some(follow) = lock(&store.follows).get_mut(host) {
+        let prefix = format!("bot:{bot}:");
+        follow
+            .after
+            .retain(|session, _| !session.starts_with(&prefix));
+    }
+    let mut known = lock(&store.known);
+    known.retain(|known| known.host != host || known.bot.id != bot);
+    store.save(&known)
+}
+
+/// The sidebar line of each host's bot, as of the last time its host was asked.
+pub fn previews(app: &AppHandle) -> Vec<BotMessagePreview> {
+    let known = lock(&app.state::<Arc<HostBots>>().known).clone();
+    known
+        .into_iter()
+        .filter_map(|known| {
+            let latest = known.latest?;
+            let id = format!("{}@{}", known.bot.id, known.host);
+            let chat = ChatActivity {
+                id: shown(&known.host, &latest.session),
+                title: String::new(),
+                at: latest.at,
+                last: Some((latest.kind, latest.text)),
+            };
+            let mut preview = bot_thread::latest_preview(None, &id, &[chat])?;
+            preview.pending = known
+                .waiting
+                .iter()
+                .map(|session| shown(&known.host, session))
+                .collect();
+            Some(preview)
+        })
+        .collect()
+}
+
+pub fn detail(app: &AppHandle, host: &str, bot: &str) -> Result<BotDetail, AppError> {
+    let mut detail: BotDetail = call(app, host, BotRequest::Detail { id: bot.to_owned() })?;
+    detail.id = format!("{bot}@{host}");
+    Ok(detail)
+}
+
+pub fn edit(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    change: BotChange,
+) -> Result<BotDetail, AppError> {
+    let request = BotRequest::Edit {
+        id: bot.to_owned(),
+        change,
+    };
+    let mut detail: BotDetail = call(app, host, request)?;
+    let store = app.state::<Arc<HostBots>>();
+    let mut known = lock(&store.known);
+    if let Some(known) = known
+        .iter_mut()
+        .find(|known| known.host == host && known.bot.id == bot)
+    {
+        known.bot.name.clone_from(&detail.name);
+        known.bot.color.clone_from(&detail.color);
+        known.bot.face.clone_from(&detail.face);
+        known.bot.model.clone_from(&detail.model);
+    }
+    store.save(&known)?;
+    detail.id = format!("{bot}@{host}");
+    Ok(detail)
+}
+
+pub fn memory(app: &AppHandle, host: &str, bot: &str) -> Result<MemoryView, AppError> {
+    call(app, host, BotRequest::Memory { id: bot.to_owned() })
+}
+
+pub fn save_memory(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    text: String,
+) -> Result<MemoryView, AppError> {
+    let request = BotRequest::SaveMemory {
+        id: bot.to_owned(),
+        text,
+    };
+    call(app, host, request)
+}
+
+fn thread_of(thread: HostThread) -> ThreadSummary {
+    let at = UnixSecs::from_system_time(
+        std::time::UNIX_EPOCH + Duration::from_millis(thread.at.max(0).unsigned_abs()),
+    );
+    ThreadSummary {
+        main: thread.id == THREAD,
+        id: thread.id,
+        title: thread.title,
+        created_at: at,
+        updated_at: at,
+    }
+}
+
+/// The bot's conversations. With its host out of reach, the main one, so it can still be opened.
+pub fn threads(app: &AppHandle, host: &str, bot: &str) -> Vec<ThreadSummary> {
+    let request = BotRequest::Threads { id: bot.to_owned() };
+    let threads: Vec<HostThread> = call(app, host, request).unwrap_or_else(|error| {
+        log::info!("could not read a host's conversations: {error}");
+        vec![HostThread {
+            id: THREAD.to_owned(),
+            title: String::new(),
+            at: 0,
+        }]
+    });
+    threads.into_iter().map(thread_of).collect()
+}
+
+pub fn create_thread(app: &AppHandle, host: &str, bot: &str) -> Result<ThreadSummary, AppError> {
+    let request = BotRequest::CreateThread { id: bot.to_owned() };
+    call(app, host, request).map(thread_of)
+}
+
+pub fn rename_thread(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    thread: &str,
+    title: String,
+) -> Result<ThreadSummary, AppError> {
+    let request = BotRequest::RenameThread {
+        session: format!("bot:{bot}:{thread}"),
+        title,
+    };
+    call(app, host, request).map(thread_of)
+}
+
+pub fn delete_thread(app: &AppHandle, host: &str, bot: &str, thread: &str) -> Result<(), AppError> {
+    let session = format!("bot:{bot}:{thread}");
+    let request = BotRequest::DeleteThread {
+        session: session.clone(),
+    };
+    let _: Value = call(app, host, request)?;
+    if let Some(follow) = lock(&app.state::<Arc<HostBots>>().follows).get_mut(host) {
+        follow.after.remove(&session);
+    }
+    Ok(())
+}
+
+/// Reads again which bots each known or connected host has, so one made on another computer shows
+/// up, and says which conversations wait for the person.
+/// A host that cannot be reached keeps what was known.
+pub fn sync(app: &AppHandle) -> Result<Vec<String>, AppError> {
+    let store = app.state::<Arc<HostBots>>();
+    let mut hosts: Vec<String> = lock(&store.known)
+        .iter()
+        .map(|known| known.host.clone())
+        .collect();
+    hosts.extend(app.state::<Arc<RemoteState>>().connected_hosts());
+    hosts.sort();
+    hosts.dedup();
+    let mut waiting = Vec::new();
+    for host in hosts {
+        match refresh(app, &host) {
+            Ok(open) => waiting.extend(open),
+            Err(error) => log::info!("could not read a host's bots: {error}"),
+        }
+    }
+    Ok(waiting)
+}
+
+/// Reads which bots `host` has and returns its conversations waiting for the person.
+pub fn refresh(app: &AppHandle, host: &str) -> Result<Vec<String>, AppError> {
+    let bots: Vec<HostBot> = call(app, host, BotRequest::List)?;
+    let store = app.state::<Arc<HostBots>>();
+    let mut known = lock(&store.known);
+    known.retain(|known| known.host != host);
+    let mut waiting = Vec::new();
+    for HostBot {
+        bot,
+        waiting: open,
+        latest,
+    } in bots
+    {
+        waiting.extend(open.iter().map(|session| shown(host, session)));
+        known.push(Known {
+            host: host.to_owned(),
+            bot,
+            latest,
+            waiting: open,
+        });
+    }
+    store.save(&known)?;
+    Ok(waiting)
+}
+
+/// The triggers of a host's bot; its daemon keeps and runs them.
+pub fn triggers(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    request: TriggerRequest,
+) -> Result<BotTriggerView, AppError> {
+    let request = BotRequest::Triggers {
+        id: bot.to_owned(),
+        request,
+    };
+    call(app, host, request)
+}
+
+pub fn connections(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    request: ConnectionAction,
+) -> Result<ConnectionUpdate, AppError> {
+    let request = BotRequest::Connections {
+        id: bot.to_owned(),
+        request,
+    };
+    call(app, host, request)
+}
+
+/// What waits for the person on the hosts already connected; no connection is opened for this.
+pub fn held_triggers(app: &AppHandle) -> Vec<HeldTrigger> {
+    let store = app.state::<Arc<HostBots>>();
+    let with_bots: Vec<String> = lock(&store.known)
+        .iter()
+        .map(|known| known.host.clone())
+        .collect();
+    let mut hosts = app.state::<Arc<RemoteState>>().connected_hosts();
+    hosts.retain(|host| with_bots.contains(host));
+    let mut held = Vec::new();
+    for host in hosts {
+        match call::<Vec<HeldTrigger>>(app, &host, BotRequest::HeldTriggers) {
+            Ok(found) => held.extend(found.into_iter().map(|item| HeldTrigger {
+                bot: format!("{}@{host}", item.bot),
+                ..item
+            })),
+            Err(error) => log::info!("could not read a host's triggers: {error}"),
+        }
+    }
+    held
+}
+
+/// One step of a move on this host.
+pub fn move_step(app: &AppHandle, host: &str, request: MoveRequest) -> Result<Value, String> {
+    app.state::<Arc<RemoteState>>()
+        .bot_call(host, BotRequest::Move { request })
+}
+
+/// Drops a bot that left `host` from what is listed, without asking the host again.
+pub fn forget_moved(app: &AppHandle, host: &str, bot: &str) -> Result<(), AppError> {
+    let store = app.state::<Arc<HostBots>>();
+    if let Some(follow) = lock(&store.follows).get_mut(host) {
+        let prefix = format!("bot:{bot}:");
+        follow
+            .after
+            .retain(|session, _| !session.starts_with(&prefix));
+    }
+    let mut known = lock(&store.known);
+    known.retain(|known| known.host != host || known.bot.id != bot);
+    store.save(&known)
+}
+
+/// The page of a conversation. The newest one also brings what is not saved yet, and from then on
+/// the app follows it.
+pub fn history(
+    app: &AppHandle,
+    host: &str,
+    session: &str,
+    before: Option<u32>,
+) -> Result<ChatPage, AppError> {
+    let request = BotRequest::History {
+        session: session.to_owned(),
+        before,
+    };
+    let history: HostHistory = call(app, host, request)?;
+    if before.is_none() {
+        let name = shown(host, session);
+        emit_queue(app, &name, history.queue, None);
+        for event in history.pending {
+            emit(
+                app,
+                ChatSessionEvent {
+                    session: name.clone(),
+                    event,
+                },
+            );
+        }
+        follow(app, host, session, history.cursor);
+    }
+    Ok(history.page)
+}
+
+/// Sends a request that changes a conversation, following it first so no answer is missed.
+pub fn act(
+    app: &AppHandle,
+    host: &str,
+    session: &str,
+    request: BotRequest,
+) -> Result<(), AppError> {
+    let followed = lock(&app.state::<Arc<HostBots>>().follows)
+        .get(host)
+        .is_some_and(|follow| follow.after.contains_key(session));
+    if !followed {
+        let now: HostEvents = call(
+            app,
+            host,
+            BotRequest::Events {
+                epoch: None,
+                after: 0,
+                wait_ms: 0,
+            },
+        )?;
+        follow(app, host, session, now.cursor);
+    }
+    let _: Value = call(app, host, request)?;
+    Ok(())
+}
+
+fn emit(app: &AppHandle, event: ChatSessionEvent) {
+    if let Err(error) = event.emit(app) {
+        log::error!("could not send a chat event: {error}");
+    }
+}
+
+fn emit_queue(
+    app: &AppHandle,
+    session: &str,
+    queue: Vec<lynx_core::chat::chat_queue::QueuedMessage>,
+    sent: Option<lynx_core::chat::chat_dispatch::PromptText>,
+) {
+    let event = ChatQueueEvent {
+        session: session.to_owned(),
+        queue,
+        sent,
+    };
+    if let Err(error) = event.emit(app) {
+        log::error!("could not send the chat queue: {error}");
+    }
+}
+
+/// The screen reads these conversations again: what happened to them can no longer be replayed.
+fn forget(app: &AppHandle, host: &str, sessions: impl IntoIterator<Item = String>) {
+    for session in sessions {
+        let session = shown(host, &session);
+        if let Err(error) = (RemoteChatReset { session }).emit(app) {
+            log::error!("could not ask for a conversation to be read again: {error}");
+        }
+    }
+}
+
+fn follow(app: &AppHandle, host: &str, session: &str, cursor: Cursor) {
+    let store = app.state::<Arc<HostBots>>();
+    let mut follows = lock(&store.follows);
+    let starting = !follows.contains_key(host);
+    let follow = follows.entry(host.to_owned()).or_insert_with(|| Follow {
+        epoch: cursor.epoch,
+        after: HashMap::new(),
+    });
+    // The daemon started again since the others were read.
+    let stale: Vec<String> = if follow.epoch == cursor.epoch {
+        Vec::new()
+    } else {
+        follow.epoch = cursor.epoch;
+        follow.after.drain().map(|(session, _)| session).collect()
+    };
+    follow.after.insert(session.to_owned(), cursor.seq);
+    drop(follows);
+    forget(
+        app,
+        host,
+        stale.into_iter().filter(|other| other != session),
+    );
+    if starting {
+        let (app, host) = (app.clone(), host.to_owned());
+        std::thread::spawn(move || poll(&app, &host));
+    }
+}
+
+/// Follows one host until none of its conversations is followed. After a dropped connection it asks
+/// from the same point, so nothing is lost or said twice.
+fn poll(app: &AppHandle, host: &str) {
+    let store = Arc::clone(&app.state::<Arc<HostBots>>());
+    loop {
+        let (epoch, after, asked) = {
+            let mut follows = lock(&store.follows);
+            let Some(follow) = follows.get(host) else {
+                return;
+            };
+            let Some(after) = follow.after.values().min().copied() else {
+                follows.remove(host);
+                return;
+            };
+            let asked: Vec<String> = follow.after.keys().cloned().collect();
+            (follow.epoch, after, asked)
+        };
+        let request = BotRequest::Events {
+            epoch: Some(epoch),
+            after,
+            wait_ms: WAIT_MS,
+        };
+        let events: HostEvents = match call(app, host, request) {
+            Ok(events) => events,
+            Err(error) => {
+                log::info!("lost a host's bots: {error}");
+                if app.state::<Arc<RemoteState>>().host_label(host).is_none() {
+                    lock(&store.follows).remove(host);
+                    return;
+                }
+                std::thread::sleep(RETRY);
+                continue;
+            }
+        };
+        let mut follows = lock(&store.follows);
+        let Some(follow) = follows.get_mut(host) else {
+            return;
+        };
+        if follow.epoch != epoch {
+            continue;
+        }
+        if events.reset {
+            let stale: Vec<String> = follow.after.drain().map(|(session, _)| session).collect();
+            follows.remove(host);
+            drop(follows);
+            forget(app, host, stale);
+            return;
+        }
+        for item in events.items {
+            if follow
+                .after
+                .get(&item.session)
+                .is_none_or(|seen| item.seq <= *seen)
+            {
+                continue;
+            }
+            let session = shown(host, &item.session);
+            match item.update {
+                HostUpdate::Event { event } => emit(app, ChatSessionEvent { session, event }),
+                HostUpdate::Queue { queue, sent } => emit_queue(app, &session, queue, sent),
+            }
+        }
+        for session in asked {
+            if let Some(seen) = follow.after.get_mut(&session) {
+                *seen = (*seen).max(events.cursor.seq);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hosts_conversation_is_named_apart_from_this_machines() {
+        let (host, session) = route("bot:ada@h-1:main").expect("routed");
+        assert_eq!((host.as_str(), session.as_str()), ("h-1", "bot:ada:main"));
+        assert_eq!(shown(&host, &session), "bot:ada@h-1:main");
+        assert!(route("bot:ada:main").is_none());
+        assert!(route("channel:dev").is_none());
+    }
+}

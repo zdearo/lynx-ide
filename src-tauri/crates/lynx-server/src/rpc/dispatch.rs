@@ -71,6 +71,7 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
                 )
             });
             env.extend(hub.session_env(&session));
+            env.extend(terminal_daemon::claude_token_env());
             env.push((
                 lynx_pty_daemon::client::DIR_ENV.to_owned(),
                 terminal_daemon::dir().to_string_lossy().into_owned(),
@@ -105,6 +106,7 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
             Ok(Value::Null)
         }
         Request::TerminalList => value(terminal_daemon::list().map_err(internal)?),
+        Request::Bot { bot } => crate::bot_daemon::call(*bot),
         Request::EnsureAgent { harness } => {
             if !hub.status().listening {
                 return Err(internal(hub.status().reason.unwrap_or_else(|| {

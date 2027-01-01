@@ -84,7 +84,7 @@ mod tests {
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().expect("temp dir");
         let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("database"));
-        let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| true)));
+        let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| true)));
         let orchestration = Orchestration::new(
             Arc::clone(&team),
             Arc::new(FakeHost::new()) as Arc<dyn WorkerHost>,

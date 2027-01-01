@@ -22,6 +22,19 @@ name the components that need more than that.
 The full texts of the font licenses are in src/assets/fonts/licenses/. The
 browser engine ships CEF's LICENSE.txt and CREDITS.html in its package.
 
+Avatar shape design prompt
+
+  src-tauri/crates/lynx-core/src/bots/avatar_design_prompt.md, and the geometry rules in
+  avatar_geometry.rs beside it
+    From open-bot-avatar 0.5.2 (skills/generate-avatar and packages/core)
+    MIT License, Copyright (c) 2026 Dominik Scholz
+    https://github.com/DominikScholz/open-bot-avatar
+
+  Built-in avatar shapes: src/bots/gallery-shapes.json
+    The gallery of open-bot-avatar (gallery/*.json, commit e10afe4)
+    MIT License, Copyright (c) 2026 Dominik Scholz
+    https://github.com/DominikScholz/open-bot-avatar
+
 Fonts
 
   Geist Variable (interface font)

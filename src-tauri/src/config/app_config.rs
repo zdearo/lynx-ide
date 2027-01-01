@@ -113,16 +113,7 @@ pub enum LaunchMode {
     Yolo,
 }
 
-/// How hard an agent thinks. Each agent's launch line maps it to its own flag; agents without one ignore it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentEffort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
+pub use lynx_core::orchestration::{AgentEffort, OrchestrationConfig};
 
 /// How agents are started from a new terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -144,13 +135,6 @@ pub struct GitConfig {
     pub commit_message_style: CommitMessageStyle,
     /// The text used when the style is `Custom`. `None` means no text of its own.
     pub commit_message_instructions: Option<String>,
-}
-
-/// Orchestration: a coordinator agent starts workers for its tasks. Off until the user turns it on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestrationConfig {
-    pub enabled: bool,
 }
 
 /// When Lynx sends a system notification, while the window is not in front.
@@ -268,6 +252,20 @@ pub struct BotsConfig {
     pub chatgpt: ChatGptBotsConfig,
     pub decider: DeciderBotsConfig,
     pub memory: MemoryBotsConfig,
+    pub lynx: LynxBotsConfig,
+}
+
+/// The bot that comes with Lynx. On until the user turns it off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LynxBotsConfig {
+    pub enabled: bool,
+}
+
+impl Default for LynxBotsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Whether channels ask the Jev decision model who answers a message that names nobody. Off until the
@@ -449,6 +447,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     flag("bots.chatgpt.enabled"),
     flag("bots.decider.enabled"),
     flag("bots.memory.capture"),
+    flag("bots.lynx.enabled"),
     flag("performance.enabled"),
     named::<AgentBrowserAccess>("browser.agentAccess", "must be off, readOnly or full"),
     Setting {
@@ -854,6 +853,7 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("bots.chatgpt.enabled", "true", r#""yes""#),
     ("bots.decider.enabled", "true", "1"),
     ("bots.memory.capture", "false", "1"),
+    ("bots.lynx.enabled", "false", "1"),
     ("performance.enabled", "true", r#""yes""#),
     ("browser.agentAccess", r#""readOnly""#, r#""sometimes""#),
     (

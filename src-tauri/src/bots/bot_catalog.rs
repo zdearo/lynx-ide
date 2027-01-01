@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 use crate::error::{IpcError, IpcErrorKind};
 
-use super::bot_connections::{BotConnections, create_incarnation, read_incarnation};
+use super::bot_connections::{
+    BotConnections, GitEventGrant, HookGrants, create_incarnation, read_incarnation,
+};
 use super::bot_folder::{self, BotFolder};
 use super::catalog_mcp_oauth::{self as oauth, CatalogApp, OAuthGrant};
 use lynx_github::broker_client::{BrokerClient, FilePage, Login, RepoSelection, Review};
@@ -217,13 +219,18 @@ struct ScopedRepository {
     webhook_generation: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct GitEventGrant {
-    account_id: String,
-    selector: String,
-    generation: String,
-    pub(super) repository: u64,
-    pub(super) name: String,
+impl HookGrants for BotCatalog {
+    fn webhook_grant(&self, owner: &str, selector: &str) -> Result<GitEventGrant, String> {
+        BotCatalog::webhook_grant(self, owner, selector)
+    }
+
+    fn owns_webhook(&self, bot: &str, owner: &str) -> bool {
+        BotCatalog::owns_webhook(self, bot, owner)
+    }
+
+    fn valid_webhook_grant(&self, owner: &str, grant: &GitEventGrant) -> bool {
+        BotCatalog::valid_webhook_grant(self, owner, grant)
+    }
 }
 
 fn legacy_comment_access() -> bool {
@@ -1817,7 +1824,7 @@ mod tests {
         let file = root.path().join("bot-connections.json");
         let connections = Arc::new(BotConnections::new(file.clone()));
         let service = Arc::new(service);
-        connections.set_catalog(Arc::clone(&service));
+        connections.set_catalog(service.clone());
         let hook = "a".repeat(32);
         let url = format!("http://127.0.0.1:47180/hooks/{hook}");
         let rows = json!([{"bot":"ada", "incarnation": owner, "token": "local-signing-secret",

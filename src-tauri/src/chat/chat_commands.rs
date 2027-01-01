@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use lynx_core::chat::{ChatError, ChatEvent, ChatMode, Prompt, PromptImage};
+use lynx_core::chat::{ChatError, ChatEvent, ChatMode, PromptImage};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -17,20 +17,331 @@ use tauri_specta::Event;
 
 use super::chat_history::{self, ChatHistory};
 use super::chat_models;
+use super::chat_queue::{ChatQueue, Outgoing, QueuedMessage};
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
-use super::worker_runs::{self, WorkerRuns};
+use super::remote_chats::RemoteChats;
+use super::worker_runs::{self, ChatWorkerStarted, WorkerRuns};
+use crate::bots::bot_private_app;
+use crate::bots::channel_chat::ChannelChat;
+use crate::bots::channel_turns::{self, ChannelRuns};
+use crate::bots::conversation_key::SessionKey;
+use crate::bots::host_bots;
 use crate::bots::model_catalog::ModelOption;
+use crate::config::ConfigStore;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::service::Orchestration;
-use crate::persistence::{ChatRecord, NewChatMessage};
+use crate::persistence::{ChatPage, ChatRecord};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::server_connection::Endpoint;
+use crate::team::team_model::Outcome;
 use crate::workspace::workspace_service::WorkspaceService;
+use crate::workspace::worktree_target::WorktreeTarget;
+use lynx_core::chat::chat_dispatch::{
+    ChatDispatch, ChatHost, PromptText, report_launch, without_plan_command,
+};
+use lynx_core::chat::worker_runs::WorkerStarted;
+use lynx_core::storage::NewChatMessage;
+use lynx_server::bot_rpc::BotRequest;
+use lynx_server::protocol::{ChatAction, ChatRecord as HostRecord};
+
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_history(
+    app: AppHandle,
+    history: State<'_, Arc<ChatHistory>>,
+    session: String,
+    before: Option<u32>,
+) -> Result<ChatPage, IpcError> {
+    let history = Arc::clone(&history);
+    run_blocking(move || match host_bots::route(&session) {
+        Some((host, session)) => host_bots::history(&app, &host, &session, before),
+        None => Ok::<_, AppError>(history.page(&session, before)?),
+    })
+    .await
+}
 
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatRecord>, IpcError> {
     let history = Arc::clone(&history);
     run_blocking(move || Ok::<_, AppError>(history.list()?)).await
+}
+
+/// The conversation loop of `lynx-core`, over the app's state.
+pub(super) fn dispatcher(app: &AppHandle) -> ChatDispatch {
+    ChatDispatch {
+        history: Arc::clone(&app.state::<Arc<ChatHistory>>()),
+        sessions: Arc::clone(&app.state::<Arc<ChatSessions>>()),
+        queue: Arc::clone(&app.state::<Arc<ChatQueue>>()),
+        runs: Arc::clone(&app.state::<Arc<WorkerRuns>>()),
+        host: Arc::new(AppChatHost(app.clone())),
+    }
+}
+
+struct AppChatHost(AppHandle);
+
+impl ChatHost for AppChatHost {
+    fn event(&self, session: &str, event: &ChatEvent) {
+        let sent = ChatSessionEvent {
+            session: session.to_owned(),
+            event: event.clone(),
+        };
+        if let Err(error) = sent.emit(&self.0) {
+            log::error!("could not send a chat event: {error}");
+        }
+    }
+
+    fn queue(&self, session: &str, queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+        let event = ChatQueueEvent {
+            session: session.to_owned(),
+            queue,
+            sent,
+        };
+        if let Err(error) = event.emit(&self.0) {
+            log::error!("could not send the chat queue: {error}");
+        }
+    }
+
+    fn divert(&self, session: &str, event: ChatEvent) -> Option<ChatEvent> {
+        // A channel member's session shows in its channel.
+        if let Ok(key @ SessionKey::Channel { .. }) = session.parse() {
+            channel_turns::relay(&self.0, &key, event);
+            return None;
+        }
+        Some(event)
+    }
+
+    fn take(&self, session: &str, message: Outgoing) -> Option<Outgoing> {
+        if WorktreeTarget::is_ssh_key(&message.worktree) {
+            if let Err(error) = send_to_host(&self.0, session, message) {
+                let message = error.to_string();
+                relay(&self.0, session, ChatEvent::Failed { message });
+            }
+            return None;
+        }
+        let Some(channel) = channel_turns::channel_of(session) else {
+            return Some(message);
+        };
+        channel_turns::run(&self.0, channel, message);
+        None
+    }
+
+    fn worker_started(&self, started: WorkerStarted) {
+        if let Err(error) = ChatWorkerStarted(started).emit(&self.0) {
+            log::error!("could not show a worker: {error}");
+        }
+    }
+
+    fn report(&self, session: &str, failed: bool, summary: &str) -> Result<(), String> {
+        let outcome = if failed {
+            Outcome::Failed
+        } else {
+            Outcome::Done
+        };
+        self.0
+            .state::<Arc<Orchestration>>()
+            .report(session, outcome, summary)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn worker_ended(&self, session: &str) -> Result<(), String> {
+        self.0
+            .state::<Arc<Orchestration>>()
+            .worker_status_changed(session)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Where a conversation runs when it is on an SSH host: the connection and the folder there.
+fn on_host(app: &AppHandle, worktree: &str) -> Result<Option<(Arc<Endpoint>, String)>, AppError> {
+    if !WorktreeTarget::is_ssh_key(worktree) {
+        return Ok(None);
+    }
+    match WorktreeTarget::for_app(app, worktree).map_err(AppError::TaskFailed)? {
+        WorktreeTarget::Remote(_, workspace, endpoint) => {
+            Ok(Some((endpoint, workspace.checkout.path.clone())))
+        }
+        WorktreeTarget::Local(_) => Err(AppError::WorktreeNotFound(worktree.to_owned())),
+    }
+}
+
+fn send_to_host(app: &AppHandle, session: &str, message: Outgoing) -> Result<(), AppError> {
+    let (endpoint, path) = on_host(app, &message.worktree)?
+        .ok_or_else(|| AppError::WorktreeNotFound(message.worktree.clone()))?;
+    let history = app.state::<Arc<ChatHistory>>();
+    let seq = history.position(session)?.map_or(0, |(_, seq)| seq);
+    history.set_position(session, seq, true)?;
+    let action = ChatAction::Send {
+        worktree: path,
+        agent: message.agent,
+        orchestration: app
+            .state::<Arc<ConfigStore>>()
+            .config()
+            .orchestration
+            .enabled,
+        text: without_plan_command(message.text, message.choice.mode),
+        choice: message.choice,
+        resume: history.agent_session(session)?,
+        images: message.images,
+    };
+    app.state::<Arc<RemoteChats>>()
+        .command(session, &endpoint, seq, None, action);
+    Ok(())
+}
+
+/// Sends `action` to the host of a saved conversation; false when it runs on this computer.
+fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    // A worker on a host lives with the conversation that started it.
+    let parent = history.database().chat_parent(session)?.map(|(id, _)| id);
+    let owner = parent.as_deref().unwrap_or(session);
+    let Some((worktree, seq)) = history.position(owner)? else {
+        return Ok(false);
+    };
+    let Some((endpoint, _)) = on_host(app, &worktree)? else {
+        return Ok(false);
+    };
+    let target = parent.is_some().then(|| session.to_owned());
+    app.state::<Arc<RemoteChats>>()
+        .command(owner, &endpoint, seq, target, action);
+    Ok(true)
+}
+
+/// Takes up the turns that were running on hosts when the app last closed.
+pub fn resume_remote(app: &AppHandle) {
+    let busy = match app.state::<Arc<ChatHistory>>().busy_remote() {
+        Ok(busy) => busy,
+        Err(error) => return log::error!("could not read the remote chats: {error}"),
+    };
+    for (session, worktree, seq) in busy {
+        match on_host(app, &worktree) {
+            Ok(Some((endpoint, _))) => {
+                // So what the person sends now waits for this turn.
+                relay(app, &session, ChatEvent::TurnStarted);
+                app.state::<Arc<RemoteChats>>()
+                    .watch(&session, &endpoint, seq);
+            }
+            Ok(None) => {}
+            Err(error) => log::info!("a remote chat is not reachable: {error}"),
+        }
+    }
+}
+
+/// A worker a conversation on a host started: kept here like a local one.
+fn keep_host_worker(
+    app: &AppHandle,
+    parent: &str,
+    worker: lynx_server::protocol::WorkerStarted,
+) -> Result<(), AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let Some((worktree, _)) = history.position(parent)? else {
+        return Ok(());
+    };
+    let at = chat_history::now();
+    history.sent(&NewChatMessage {
+        chat: &worker.session,
+        worktree: &worktree,
+        agent: &worker.agent,
+        model: worker.model.as_deref(),
+        effort: worker.effort.as_deref(),
+        mode: history.mode(parent)?,
+        text: &worker.text,
+        images: &[],
+        at,
+    })?;
+    history.worker_started(parent, &worker.session, &worker.member, &worker.role)?;
+    let started = WorkerStarted {
+        parent: parent.to_owned(),
+        session: worker.session,
+        member: worker.member,
+        role: worker.role,
+        agent: worker.agent,
+        worktree,
+        model: worker.model,
+        text: worker.text,
+        at: at as f64,
+    };
+    if let Err(error) = ChatWorkerStarted(started).emit(app) {
+        log::error!("could not show a worker: {error}");
+    }
+    Ok(())
+}
+
+/// One record of a conversation that runs on a host.
+pub fn relay_remote(app: &AppHandle, session: &str, record: HostRecord) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let seq = record.seq;
+    let save = |busy: bool| {
+        if let Err(error) = history.set_position(session, seq, busy) {
+            log::error!("could not save a chat's position: {error}");
+        }
+    };
+    if let Some(worker) = record.started {
+        if let Err(error) = keep_host_worker(app, session, *worker) {
+            log::error!("could not keep a worker of a host: {error}");
+        }
+        return save(true);
+    }
+    if let Some(text) = record.report {
+        let mode = history
+            .mode(session)
+            .ok()
+            .flatten()
+            .unwrap_or(ChatMode::All);
+        if let Err(error) = submit_report(app, session, &text, mode) {
+            log::error!("could not hand reports to a chat: {error}");
+        }
+        return save(true);
+    }
+    let target = record.worker.as_deref().unwrap_or(session);
+    if let Some(id) = &record.agent_session
+        && let Err(error) = history.keep_agent_session(target, id)
+    {
+        log::error!("could not save the agent's session: {error}");
+    }
+    let Some(event) = record.event else {
+        return;
+    };
+    // Streaming text is not a place to resume from: its start is only in memory until the block ends.
+    let position = match &event {
+        ChatEvent::Message { .. } | ChatEvent::Thought { .. } => None,
+        ChatEvent::TurnEnded { .. } | ChatEvent::Failed { .. } | ChatEvent::Closed => {
+            // A worker that ends still has its report to hand to the conversation.
+            Some(record.worker.is_some())
+        }
+        _ => Some(true),
+    };
+    relay(app, target, event);
+    if let Some(busy) = position {
+        save(busy);
+    }
+}
+
+/// Keeps what an agent said, then tells the screen.
+pub fn relay(app: &AppHandle, session: &str, event: ChatEvent) {
+    dispatcher(app).relay(session, event);
+}
+
+/// Queues `message` for a conversation and sends it at once if nothing is running.
+pub fn submit(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(), AppError> {
+    Ok(dispatcher(app).submit(session, message)?)
+}
+
+/// `submit` for who cannot wait while the agent starts.
+pub fn enqueue(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(), AppError> {
+    Ok(dispatcher(app).enqueue(session, message)?)
+}
+
+/// Queues what workers reported, with the agent and model the conversation already uses.
+pub fn submit_report(
+    app: &AppHandle,
+    session: &str,
+    text: &str,
+    mode: ChatMode,
+) -> Result<(), AppError> {
+    Ok(dispatcher(app).submit_report(session, text, mode)?)
 }
 
 /// Something the agent of a conversation said or asked.
@@ -41,51 +352,20 @@ pub struct ChatSessionEvent {
     pub event: ChatEvent,
 }
 
-/// What the workers of a conversation reported. The screen sends it on as the next message.
+/// What waits for a conversation changed; `sent` is the message that just left the queue.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
-pub struct ChatReport {
+pub struct ChatQueueEvent {
     pub session: String,
-    pub text: String,
-}
-
-/// Keeps what an agent said, then tells the screen.
-pub fn relay(app: &AppHandle, session: &str, event: ChatEvent) {
-    let history = app.state::<Arc<ChatHistory>>();
-    if let Err(error) = history.record(session, &event) {
-        log::error!("could not save a chat event: {error}");
-    }
-    // Not on other events: the agent may still be starting, with the conversation locked.
-    if matches!(event, ChatEvent::TurnEnded { .. }) {
-        keep_agent_session(&history, &app.state::<Arc<ChatSessions>>(), session);
-    }
-    let sent = ChatSessionEvent {
-        session: session.to_owned(),
-        event,
-    };
-    if let Err(error) = sent.emit(app) {
-        log::error!("could not send a chat event: {error}");
-    }
-    if session.starts_with(worker_runs::PREFIX) {
-        keep_agent_session(&history, &app.state::<Arc<ChatSessions>>(), session);
-        worker_runs::observe(app, session, &sent.event);
-    }
-}
-
-/// The id the agent resumes the conversation by, once it has one.
-fn keep_agent_session(history: &ChatHistory, sessions: &ChatSessions, session: &str) {
-    let Some(id) = sessions.agent_session(session) else {
-        return;
-    };
-    if let Err(error) = history.keep_agent_session(session, &id) {
-        log::error!("could not save the agent's session: {error}");
-    }
+    pub queue: Vec<QueuedMessage>,
+    pub sent: Option<PromptText>,
 }
 
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_send(
+    app: AppHandle,
     session: String,
     worktree: String,
     agent: ChatAgent,
@@ -93,57 +373,103 @@ pub async fn chat_send(
     text: String,
     images: Vec<PromptImage>,
     workspace: State<'_, WorkspaceService>,
-    sessions: State<'_, Arc<ChatSessions>>,
-    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
-    workspace.resolve_worktree(&worktree)?;
+    // A bot's conversation runs where its profile says, which is no worktree.
+    let bot = session.starts_with("bot:");
+    let channel = channel_turns::channel_of(&session).map(str::to_owned);
+    // A host's folder is checked when the message is handed to it.
+    if !bot && channel.is_none() && !WorktreeTarget::is_ssh_key(&worktree) {
+        workspace.resolve_worktree(&worktree)?;
+    }
     check_images(&images)?;
-    let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
+    // Only the two bots write in their private conversation.
+    if channel
+        .as_deref()
+        .is_some_and(|id| crate::bots::channel::pair_members(id).is_some())
+    {
+        return Err(
+            AppError::ChangeRefused("Only the bots write in a private conversation").into(),
+        );
+    }
+    // A channel takes words only.
+    let images = if channel.is_some() {
+        Vec::new()
+    } else {
+        images
+    };
+    let mut message = Outgoing {
+        worktree,
+        agent,
+        choice,
+        text,
+        images,
+        to: None,
+        origin: None,
+    };
+    let message_session = session.clone();
     run_blocking(move || {
-        history.sent(&NewChatMessage {
-            chat: &session,
-            worktree: &worktree,
-            agent: agent.name(),
-            model: choice.model.as_deref(),
-            effort: choice.effort.as_deref(),
-            mode: choice.mode,
-            text: &text,
-            images: &images,
-            at: chat_history::now(),
-        })?;
-        let resume = history.agent_session(&session)?;
-        let prompt = Prompt {
-            text: without_plan_command(text, choice.mode),
-            images,
-        };
-        if let Err(error) = sessions.send(
-            &session,
-            &worktree,
-            agent,
-            choice,
-            resume.as_deref(),
-            prompt,
-        ) {
-            history.record(
-                &session,
-                &ChatEvent::Failed {
-                    message: error.to_string(),
+        if let Some((host, session)) = host_bots::route(&message_session) {
+            let request = BotRequest::Send {
+                session: session.clone(),
+                plan: message.choice.mode == Some(ChatMode::Plan),
+                text: message.text,
+                images: message.images,
+                capture: app.state::<Arc<ConfigStore>>().config().bots.memory.capture,
+                setup: lynx_server::bot_rpc::HostSetup {
+                    orchestration: app
+                        .state::<Arc<ConfigStore>>()
+                        .config()
+                        .orchestration
+                        .enabled,
+                    projects: app
+                        .state::<Arc<crate::remote::RemoteState>>()
+                        .projects_on(&host)
+                        .map_err(AppError::TaskFailed)?,
                 },
-            )?;
-            return Err(error.into());
+            };
+            return host_bots::act(&app, &host, &session, request);
         }
-        keep_agent_session(&history, &sessions, &session);
-        Ok::<_, AppError>(())
+        if let Some(id) = channel {
+            channel_turns::import(&app, &id)?;
+            let (dir, settings) = app.state::<Arc<ChannelChat>>().folder(&id)?;
+            let members: Vec<&str> = settings.members.iter().map(String::as_str).collect();
+            bot_private_app::person_spoke(&app, &members);
+            message.worktree = dir.display().to_string();
+            message.agent = ChatAgent::Claude;
+        }
+        if bot {
+            if let Some(id) = lynx_core::chat::conversation_key::bot_of_session(&session) {
+                bot_private_app::person_spoke(&app, &[&id]);
+            }
+            (message.worktree, message.agent, ..) = report_launch(
+                app.state::<Arc<ChatHistory>>().database(),
+                &app.state::<Arc<ChatSessions>>(),
+                &session,
+            )?;
+        }
+        submit(&app, &session, &message)
     })
     .await
 }
 
-/// `/plan` picks the mode; the agent gets only what follows, not a command of its own.
-fn without_plan_command(text: String, mode: Option<ChatMode>) -> String {
-    match text.strip_prefix("/plan") {
-        Some(rest) if mode == Some(ChatMode::Plan) => rest.trim_start().to_owned(),
-        _ => text,
-    }
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_unqueue(app: AppHandle, session: String, message: u32) -> Result<(), IpcError> {
+    run_blocking(move || {
+        if let Some((host, session)) = host_bots::route(&session) {
+            let request = BotRequest::Unqueue {
+                session: session.clone(),
+                message,
+            };
+            return host_bots::act(&app, &host, &session, request);
+        }
+        app.state::<Arc<ChatHistory>>()
+            .database()
+            .unqueue_chat_message(&session, message)?;
+        dispatcher(&app).announce_queue(&session, None);
+        Ok::<_, AppError>(())
+    })
+    .await
 }
 
 const MAX_IMAGES: usize = 4;
@@ -180,10 +506,14 @@ pub async fn chat_pick_attachments(
             .file()
             .blocking_pick_files()
             .unwrap_or_default();
-        Ok::<_, AppError>(attachments(
+        let mut found = attachments(
             Path::new(&worktree),
             picked.into_iter().filter_map(|file| file.into_path().ok()),
-        ))
+        );
+        if WorktreeTarget::is_ssh_key(&worktree) {
+            upload(&app, &worktree, &mut found.files)?;
+        }
+        Ok::<_, AppError>(found)
     })
     .await
 }
@@ -200,6 +530,20 @@ fn attachments(worktree: &Path, picked: impl Iterator<Item = PathBuf>) -> ChatAt
         }
     }
     found
+}
+
+/// Puts the picked files on the host, where the agent can read them.
+// shortcut: text only, up to the prompt file's limit, and the name is lost; upload bytes if
+// people attach other files to remote chats.
+fn upload(app: &AppHandle, worktree: &str, files: &mut [String]) -> Result<(), AppError> {
+    let target = WorktreeTarget::for_app(app, worktree).map_err(AppError::TaskFailed)?;
+    for file in files {
+        let text = fs::read_to_string(&*file).map_err(|error| {
+            AppError::TaskFailed(format!("could not read an attachment: {error}"))
+        })?;
+        *file = target.prepare_agent_prompt(&text)?;
+    }
+    Ok(())
 }
 
 fn image_of(path: &Path) -> Option<PromptImage> {
@@ -246,9 +590,22 @@ fn clipboard_image(_app: &AppHandle) -> Option<PromptImage> {
 /// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
 #[tauri::command]
 #[specta::specta]
-pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError> {
+pub async fn chat_models(
+    app: AppHandle,
+    agent: ChatAgent,
+    worktree: Option<String>,
+) -> Result<Vec<ModelOption>, IpcError> {
     run_blocking(move || {
-        Ok::<_, AppError>(chat_models::list(agent).unwrap_or_else(|error| {
+        let listed = match worktree.filter(|path| WorktreeTarget::is_ssh_key(path)) {
+            // What an SSH worktree's host offers, not what this computer does.
+            Some(path) => match WorktreeTarget::for_app(&app, &path) {
+                Ok(WorktreeTarget::Remote(host, ..)) => chat_models::list_on(agent, &host.alias),
+                Ok(WorktreeTarget::Local(_)) => Err("That is not an SSH worktree.".to_owned()),
+                Err(error) => Err(error),
+            },
+            None => chat_models::list(agent),
+        };
+        Ok::<_, AppError>(listed.unwrap_or_else(|error| {
             log::info!("no model list for the chat: {error}");
             Vec::new()
         }))
@@ -259,15 +616,33 @@ pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError>
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_answer(
+    app: AppHandle,
     session: String,
     permission: u32,
     choice: String,
     workers: State<'_, Arc<WorkerRuns>>,
     sessions: State<'_, Arc<ChatSessions>>,
+    channels: State<'_, Arc<ChannelRuns>>,
 ) -> Result<(), IpcError> {
+    if let Some((host, session)) = host_bots::route(&session) {
+        let request = BotRequest::Answer {
+            session: session.clone(),
+            permission,
+            choice,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     let sessions = Arc::clone(&sessions);
+    let (session, permission) = asking(&channels, session, permission)?;
     workers.resumed(&session);
     run_blocking(move || {
+        let action = ChatAction::Answer {
+            permission,
+            choice: choice.clone(),
+        };
+        if forward(&app, &session, action)? {
+            return Ok(());
+        }
         sessions
             .answer(&session, permission, choice)
             .map_err(|error| AppError::Chat(error.into()))
@@ -279,15 +654,33 @@ pub async fn chat_answer(
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_reply(
+    app: AppHandle,
     session: String,
     question: u32,
     answers: Vec<Vec<String>>,
     workers: State<'_, Arc<WorkerRuns>>,
     sessions: State<'_, Arc<ChatSessions>>,
+    channels: State<'_, Arc<ChannelRuns>>,
 ) -> Result<(), IpcError> {
+    if let Some((host, session)) = host_bots::route(&session) {
+        let request = BotRequest::Reply {
+            session: session.clone(),
+            question,
+            answers,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     let sessions = Arc::clone(&sessions);
+    let (session, question) = asking(&channels, session, question)?;
     workers.resumed(&session);
     run_blocking(move || {
+        let action = ChatAction::Reply {
+            question,
+            answers: answers.clone(),
+        };
+        if forward(&app, &session, action)? {
+            return Ok(());
+        }
         sessions
             .reply(&session, question, answers)
             .map_err(|error| AppError::Chat(error.into()))
@@ -298,16 +691,39 @@ pub async fn chat_reply(
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_cancel(
+    app: AppHandle,
     session: String,
     sessions: State<'_, Arc<ChatSessions>>,
 ) -> Result<(), IpcError> {
     let sessions = Arc::clone(&sessions);
     run_blocking(move || {
+        if let Some((host, session)) = host_bots::route(&session) {
+            let request = BotRequest::Cancel {
+                session: session.clone(),
+            };
+            return host_bots::act(&app, &host, &session, request);
+        }
+        if forward(&app, &session, ChatAction::Cancel)? {
+            return Ok(());
+        }
+        if let Some(id) = channel_turns::channel_of(&session) {
+            return channel_turns::stop(&app, id).map_err(|error| AppError::Chat(error.into()));
+        }
         sessions
             .cancel(&session)
             .map_err(|error| AppError::Chat(error.into()))
     })
     .await
+}
+
+/// Where an answer to a card of `session` goes: in a channel, to the member that asked.
+fn asking(channels: &ChannelRuns, session: String, card: u32) -> Result<(String, u32), IpcError> {
+    let Some(id) = channel_turns::channel_of(&session) else {
+        return Ok((session, card));
+    };
+    channels
+        .take_ask(id, card)
+        .ok_or_else(|| AppError::Chat(ChatError::UnknownPermission.into()).into())
 }
 
 /// The person stops a worker of a conversation.
@@ -327,6 +743,27 @@ pub async fn chat_worker_stop(
     .await
 }
 
+/// Puts a conversation away or brings it back. Away, its process ends; history and workers stay.
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_archive(
+    app: AppHandle,
+    session: String,
+    archived: bool,
+    sessions: State<'_, Arc<ChatSessions>>,
+    history: State<'_, Arc<ChatHistory>>,
+) -> Result<(), IpcError> {
+    let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
+    run_blocking(move || {
+        if archived {
+            sessions.end(&session);
+            app.state::<Arc<ChatQueue>>().forget(&session);
+        }
+        Ok::<_, AppError>(history.archive(&session, archived)?)
+    })
+    .await
+}
+
 /// Ends the conversation and forgets it.
 #[tauri::command]
 #[specta::specta]
@@ -342,7 +779,12 @@ pub async fn chat_close(
         for worker in history.workers(&session)? {
             worker_runs::stop(&app, &worker);
         }
+        // A host that no longer exists has nothing to close.
+        if let Err(error) = forward(&app, &session, ChatAction::Close) {
+            log::info!("could not close a chat on its host: {error}");
+        }
         sessions.close(&session);
+        app.state::<Arc<ChatQueue>>().forget(&session);
         Ok::<_, AppError>(history.delete(&session)?)
     })
     .await
@@ -368,12 +810,5 @@ mod tests {
         );
         assert_eq!(found.images.len(), 1);
         assert_eq!(found.files, ["src/a.rs", "/etc/hosts"]);
-    }
-
-    #[test]
-    fn plan_command_is_not_sent_to_the_agent() {
-        let plan = Some(ChatMode::Plan);
-        assert_eq!(without_plan_command("/plan fix it".into(), plan), "fix it");
-        assert_eq!(without_plan_command("/plan x".into(), None), "/plan x");
     }
 }

@@ -6,6 +6,7 @@ import { browserShareMembers } from "@/browser/registry/browser-sharing";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { EngineProgressBar } from "@/browser/EngineProgressBar";
+import { HostEngineGate } from "@/browser/HostEngineGate";
 import {
   BrowserInstancePane,
   type BrowserInstanceActions,
@@ -560,6 +561,9 @@ export function ConnectedBrowserPane({
           </Button>
         </div>
       ) : null}
+      {noticesVisible && ownerWorktree !== null && (
+        <HostEngineGate key={ownerWorktree} worktreePath={ownerWorktree} />
+      )}
     </div>
   );
 }

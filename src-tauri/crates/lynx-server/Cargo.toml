@@ -5,7 +5,9 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
-lynx-core = { path = "../lynx-core" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+lynx-browser-protocol = { path = "../browser-protocol" }
+lynx-core = { path = "../lynx-core", features = ["storage"] }
 lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
 portable-pty = "0.9.0"
 serde = { version = "1", features = ["derive"] }

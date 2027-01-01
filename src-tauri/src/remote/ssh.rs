@@ -52,6 +52,11 @@ pub fn valid_alias(alias: &str) -> bool {
 
 /// Callers append operation flags, then the same validated alias, then any remote command.
 pub fn command(alias: &str) -> Result<Command, String> {
+    command_with(alias, &[])
+}
+
+/// OpenSSH keeps the first value it sees for an option, so `overrides` win over the defaults.
+pub(super) fn command_with(alias: &str, overrides: &[&str]) -> Result<Command, String> {
     if !valid_alias(alias) {
         return Err(
             "Enter a plain SSH host alias (letters, digits, dots, underscores or hyphens)".into(),
@@ -82,6 +87,9 @@ pub fn command(alias: &str) -> Result<Command, String> {
     command
         .env("SSH_ASKPASS_REQUIRE", "never")
         .stdin(Stdio::null());
+    for option in overrides {
+        command.args(["-o", option]);
+    }
     for option in [
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",

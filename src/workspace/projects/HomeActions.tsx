@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowCounterClockwiseIcon,
   MagnifyingGlassIcon,
   NotePencilIcon,
   TerminalWindowIcon,
@@ -8,6 +9,7 @@ import {
 import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { threadAge } from "@/bots/thread-age";
 import { useChatStore } from "@/chat/chat-store";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import {
   Command,
@@ -23,13 +25,25 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { useEditorStore } from "@/editor/editor-store";
 import { revealInProject } from "@/inbox/reveal-worktree";
-import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-import { projectSessions } from "./project-sessions";
+import {
+  dateGroup,
+  finishedWorker,
+  type ProjectSession,
+} from "./project-sessions";
+import { useSessions } from "@/workspace/projects/use-project-sessions";
 
 export const HOME_ROW =
   "flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-ui outline-none hover:bg-sidebar-accent/50 focus-visible:ring-2 focus-visible:ring-ring";
@@ -57,7 +71,7 @@ export function NewSessionAction({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-/** Every session of every project, newest first, by title, project or branch. */
+/** The sessions of every workspace: by date, or searched by title, project or branch. */
 export function SearchSessionsAction({
   onNavigate,
 }: {
@@ -83,7 +97,7 @@ export function SearchSessionsAction({
             <DialogDescription className="sr-only">
               {copy.sessions.searchHint}
             </DialogDescription>
-            <Results
+            <History
               onPick={() => {
                 setOpen(false);
                 onNavigate?.();
@@ -96,64 +110,138 @@ export function SearchSessionsAction({
   );
 }
 
-function Results({ onPick }: { onPick: () => void }) {
+const ALL = "all";
+const GROUPS = ["today", "yesterday", "week", "older"] as const;
+
+type HistoryRow = ProjectSession & { project: string };
+
+function History({ onPick }: { onPick: () => void }) {
   const repos = useWorkspaceStore((state) => state.repos);
   const worktrees = useWorkspaceStore((state) => state.worktrees);
-  const chats = useChatStore((state) => state.chats);
-  const transcripts = useChatStore((state) => state.transcripts);
-  const workers = useChatStore((state) => state.workers);
-  const agents = useChatStore((state) => state.agents);
-  const terminals = useTerminalStore((state) => state.sessions);
   // Read once on opening: ages do not need to tick under the cursor.
   const [now] = useState(() => Math.floor(Date.now() / 1000));
-  const rows = repos
-    .flatMap((repo) =>
-      projectSessions(
-        worktrees[repo.id] ?? [],
-        chats,
-        transcripts,
-        agents,
-        terminals,
-        {},
-        workers,
-      ).map((row) => ({ ...row, project: repo.name })),
+  const [query, setQuery] = useState("");
+  const [project, setProject] = useState(ALL);
+  const [view, setView] = useState<"all" | "archived">("all");
+  const places = new Map(
+    repos.flatMap((repo) =>
+      (worktrees[repo.id] ?? []).map((worktree) => [worktree.path, repo]),
+    ),
+  );
+  const rows = useSessions(
+    repos.flatMap((repo) => worktrees[repo.id] ?? []),
+    true,
+  )
+    .filter((row) => !finishedWorker(row))
+    .flatMap((row): HistoryRow[] => {
+      const repo = places.get(row.worktree)!;
+      if (project !== ALL && repo.id !== project) return [];
+      return [{ ...row, project: repo.name }];
+    })
+    // A search looks through the archived ones too.
+    .filter((row) =>
+      view === "archived" ? row.archived : query || !row.archived,
     )
-    .sort((a, b) => b.startedAt - a.startedAt);
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  // A search is one list, ranked by how well each matches.
+  const groups = query
+    ? [{ key: "found", heading: undefined, rows }]
+    : GROUPS.map((group) => ({
+        key: group,
+        heading: copy.sessions.dates[group],
+        rows: rows.filter((row) => dateGroup(row.updatedAt, now) === group),
+      })).filter((group) => group.rows.length > 0);
+
+  const item = (row: HistoryRow) => (
+    <CommandItem
+      key={row.id}
+      value={row.id}
+      keywords={[row.title, row.project, row.branch ?? ""]}
+      onSelect={() => {
+        revealInProject(row.worktree, {
+          [row.kind === "terminal" ? "sessionId" : "chatId"]: row.id,
+        });
+        onPick();
+      }}
+    >
+      {row.harness ? (
+        <AgentBrandIcon harness={row.harness} className="size-4" />
+      ) : (
+        <TerminalWindowIcon aria-hidden />
+      )}
+      <span className="truncate">{row.title}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+        {[row.project, row.branch].filter(Boolean).join(" / ")}
+      </span>
+      {row.archived && (
+        <>
+          <span className="shrink-0 text-meta text-muted-foreground">
+            {copy.sessions.archived}
+          </span>
+          {/* Mouse only: Enter on the row restores it and opens it. */}
+          <TooltipIconButton
+            size="icon-xs"
+            tabIndex={-1}
+            label={copy.sessions.restore(row.title)}
+            onClick={(event) => {
+              event.stopPropagation();
+              useChatStore.getState().restore(row.id);
+            }}
+          >
+            <ArrowCounterClockwiseIcon />
+          </TooltipIconButton>
+        </>
+      )}
+      <span className="shrink-0 text-meta text-muted-foreground">
+        {threadAge(row.updatedAt, now)}
+      </span>
+    </CommandItem>
+  );
 
   return (
-    <Command className="p-1">
-      <CommandInput placeholder={copy.sessions.search} />
-      <CommandList className="max-h-[60vh] px-1">
-        <CommandEmpty>{copy.sessions.noResults}</CommandEmpty>
-        <CommandGroup heading={copy.sessions.recent}>
-          {rows.map((row) => (
-            <CommandItem
-              key={row.id}
-              value={row.id}
-              keywords={[row.title, row.project, row.branch ?? ""]}
-              onSelect={() => {
-                revealInProject(row.worktree, {
-                  [row.kind === "chat" ? "chatId" : "sessionId"]: row.id,
-                });
-                onPick();
-              }}
-            >
-              {row.harness ? (
-                <AgentBrandIcon harness={row.harness} className="size-4" />
-              ) : (
-                <TerminalWindowIcon aria-hidden />
-              )}
-              <span className="truncate">{row.title}</span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                {[row.project, row.branch].filter(Boolean).join(" / ")}
-              </span>
-              <span className="shrink-0 text-meta text-muted-foreground">
-                {threadAge(row.startedAt, now)}
-              </span>
-            </CommandItem>
+    <>
+      <Command className="p-1">
+        <CommandInput
+          placeholder={copy.sessions.search}
+          value={query}
+          onValueChange={setQuery}
+        />
+        <CommandList className="h-[60vh] max-h-[60vh] px-1">
+          <CommandEmpty>
+            {query ? copy.sessions.noResults : copy.sessions.none}
+          </CommandEmpty>
+          {groups.map((group) => (
+            <CommandGroup key={group.key} heading={group.heading}>
+              {group.rows.map(item)}
+            </CommandGroup>
           ))}
-        </CommandGroup>
-      </CommandList>
-    </Command>
+        </CommandList>
+      </Command>
+      {/* Outside the command, which would take Enter from them. */}
+      <div className="flex items-center justify-between gap-2 px-3 pb-2">
+        <SegmentedControl
+          label={copy.sessions.show}
+          options={[
+            { value: "all", label: copy.sessions.allSessions },
+            { value: "archived", label: copy.sessions.archived },
+          ]}
+          value={view}
+          onChange={setView}
+        />
+        <Select value={project} onValueChange={setProject}>
+          <SelectTrigger aria-label={copy.sessions.project}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper" align="end">
+            <SelectItem value={ALL}>{copy.sessions.allProjects}</SelectItem>
+            {repos.map((repo) => (
+              <SelectItem key={repo.id} value={repo.id}>
+                {repo.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+    </>
   );
 }

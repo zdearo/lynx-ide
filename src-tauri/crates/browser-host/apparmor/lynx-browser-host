@@ -1,0 +1,20 @@
+# Lets the Lynx browser engine use its sandbox on Ubuntu 24.04 and later, which takes the powers
+# away from unprivileged user namespaces unless a profile allows them. It confines nothing.
+#
+# Install (once per machine):
+#   sudo install -m 644 lynx-browser-host /etc/apparmor.d/lynx-browser-host
+#   sudo apparmor_parser -r /etc/apparmor.d/lynx-browser-host
+# Remove:
+#   sudo apparmor_parser -R /etc/apparmor.d/lynx-browser-host
+#   sudo rm /etc/apparmor.d/lynx-browser-host
+#
+# The path is in the user's home, so any program of that user that writes a file there gets user
+# namespaces too. A `LYNX_HOME` elsewhere needs its path added here.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile lynx-browser-host @{HOME}/.lynx{,-dev/**}/engine/*/lynx-browser-host flags=(unconfined) {
+  userns,
+  include if exists <local/lynx-browser-host>
+}

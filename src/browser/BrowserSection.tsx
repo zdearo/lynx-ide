@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 
+import type { PageOwner } from "@/bindings";
+import { HostEngineGate } from "@/browser/HostEngineGate";
 import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { ConnectedBrowserPane } from "@/browser/registry/ConnectedBrowserPane";
@@ -14,17 +16,23 @@ import {
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-import { useWorktreeBrowsers } from "./use-worktree-browsers";
+import { ownerKey, useOwnedBrowsers } from "./use-worktree-browsers";
 
-/** The browsers of the selected worktree, beside the conversation. */
-export function BrowserSection() {
+/** The browsers of the selected worktree, or of a bot, beside the conversation. */
+export function BrowserSection({ bot }: { bot?: string }) {
   const path = useWorkspaceStore((state) => state.selectedWorktreePath);
-  const instances = useWorktreeBrowsers(path);
+  const owner: PageOwner | null = bot
+    ? { kind: "bot", id: bot }
+    : path
+      ? { kind: "workspace", worktreePath: path }
+      : null;
+  const key = owner && ownerKey(owner);
+  const instances = useOwnedBrowsers(owner);
   const picked = useBrowserReveal((state) =>
-    path ? state.picked[path] : undefined,
+    key ? state.picked[key] : undefined,
   );
   const setPicked = (instanceId: string) => {
-    if (path) useBrowserReveal.getState().pick(path, instanceId);
+    if (key) useBrowserReveal.getState().pick(key, instanceId);
   };
   const instance =
     instances.find((entry) => entry.id === picked) ?? instances[0];
@@ -39,10 +47,8 @@ export function BrowserSection() {
   }, [id]);
 
   const create = async () => {
-    if (!path) return;
-    const created = await useBrowserRegistry
-      .getState()
-      .createInstance({ kind: "workspace", worktreePath: path });
+    if (!owner) return;
+    const created = await useBrowserRegistry.getState().createInstance(owner);
     if (created) setPicked(created.id);
   };
 
@@ -83,11 +89,12 @@ export function BrowserSection() {
           className="min-h-0 flex-1"
         />
       ) : (
-        <div className="grid justify-items-center gap-2 px-4 py-6 text-center">
+        <div className="relative grid flex-1 content-start justify-items-center gap-2 px-4 py-6 text-center">
+          {path && <HostEngineGate key={path} worktreePath={path} />}
           <p className="max-w-60 text-ui text-muted-foreground">
             {copy.rightPanel.browser.empty}
           </p>
-          <Button size="sm" disabled={!path} onClick={() => void create()}>
+          <Button size="sm" disabled={!owner} onClick={() => void create()}>
             {copy.rightPanel.browser.create}
           </Button>
         </div>

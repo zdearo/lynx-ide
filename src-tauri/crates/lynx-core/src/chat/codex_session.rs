@@ -117,7 +117,12 @@ impl CodexSession {
         let mut open = json!({
             "cwd": directory,
             "developerInstructions": context,
-            "config": { "features.multi_agent": false },
+            // `multi_agent` alone does not reach a model that names its own subagent version.
+            "config": {
+                "agents.enabled": false,
+                "features.multi_agent": false,
+                "features.multi_agent_v2": false,
+            },
         });
         let open_method = match resume {
             Some(id) => {
@@ -651,6 +656,7 @@ mod tests {
         echo '{"id":1,"result":{}}'
         read -r initialized
         read -r thread
+        case "$thread" in *'"agents.enabled":false'*) ;; *) exit 1 ;; esac
         echo '{"id":2,"result":{"thread":{"id":"th"}}}'
         read -r turn
         echo '{"method":"turn/started","params":{"threadId":"th","turn":{"id":"tu"}}}'

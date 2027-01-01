@@ -1,10 +1,19 @@
 //! SSH checkouts share the normal Projects, Team and terminal interfaces. An opaque
 //! worktree key resolves to an authenticated host before any remote operation.
 
+pub mod accounts;
 mod bootstrap;
+#[cfg(all(test, unix))]
+mod bot_tests;
+#[cfg(test)]
+mod browser_real_host_test;
 pub mod host_commands;
+pub(crate) mod host_script;
+pub mod host_sessions;
 mod host_setup;
 pub mod hosts;
+pub mod machine_check;
+pub mod machine_commands;
 pub mod preview;
 #[cfg(all(test, unix))]
 mod real_host_tests;
@@ -14,15 +23,17 @@ pub(crate) mod server_connection;
 mod server_fixture;
 mod server_install;
 pub mod ssh;
+pub mod ssh_config;
 mod ssh_io;
 pub mod terminal;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;
 
+use lynx_core::orchestration::WORKTREE_PREFIX;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -30,6 +41,7 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
 use crate::browser::{BrowserService, PageOwner};
+use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_service::WorkspaceService;
 
 use crate::persistence::AppDatabase;
@@ -79,6 +91,34 @@ pub struct RemoteState {
     previews: RemotePreviews,
     preview_pages: Mutex<BTreeMap<String, u32>>,
     terminals: RemoteTerminals,
+    on_endpoint: OnceLock<EndpointListener>,
+}
+
+type EndpointListener = Box<dyn Fn(&RemoteHost, Arc<server_connection::Endpoint>) + Send + Sync>;
+
+impl crate::browser::engine_link::RemoteEngines for RemoteState {
+    fn resolve(
+        &self,
+        worktree_key: &str,
+    ) -> Result<Option<crate::browser::engine_link::RemoteEngine>, String> {
+        let Some((host, workspace)) = self.workspace_for_key(worktree_key)? else {
+            return Ok(None);
+        };
+        Ok(Some(crate::browser::engine_link::RemoteEngine {
+            endpoint: self.endpoint(&host)?,
+            host_id: host.id,
+            host_name: host.alias,
+            path: workspace.checkout.path,
+        }))
+    }
+
+    fn worktree_key(&self, host_id: &str, path: &str) -> Option<String> {
+        self.checkouts()
+            .ok()?
+            .into_iter()
+            .find(|workspace| workspace.host_id == host_id && workspace.checkout.path == path)
+            .map(|workspace| format!("{WORKTREE_PREFIX}{}", workspace.id))
+    }
 }
 
 impl RemoteState {
@@ -106,7 +146,37 @@ impl RemoteState {
             previews: RemotePreviews::default(),
             preview_pages: Mutex::new(BTreeMap::new()),
             terminals: RemoteTerminals::default(),
+            on_endpoint: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn host_label(&self, id: &str) -> Option<String> {
+        self.hosts.get(id).ok().map(|host| host.label)
+    }
+
+    /// The hosts whose connection is up now.
+    pub(crate) fn connected_hosts(&self) -> Vec<String> {
+        let hosts = self.hosts.list().unwrap_or_default();
+        hosts
+            .into_iter()
+            .filter(|host| {
+                self.servers.status(&host.id).state
+                    == server_connection::ConnectionStatus::Connected
+            })
+            .map(|host| host.id)
+            .collect()
+    }
+
+    /// Asks the bot daemon of a registered host, connecting first when needed.
+    pub(crate) fn bot_call<T: serde::de::DeserializeOwned>(
+        &self,
+        host: &str,
+        bot: lynx_server::bot_rpc::BotRequest,
+    ) -> Result<T, String> {
+        let host = self.hosts.get(host)?;
+        self.endpoint(&host)?
+            .call(lynx_server::rpc::Request::Bot { bot: Box::new(bot) })
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn has_host(&self, id: &str) -> Result<bool, crate::error::AppError> {
@@ -131,12 +201,24 @@ impl RemoteState {
         &self,
         host: &RemoteHost,
     ) -> Result<Arc<server_connection::Endpoint>, String> {
-        let _gate = self
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
-        let current = self.hosts.get(&host.id)?;
-        self.servers.endpoint(&current)
+        let (current, endpoint) = {
+            let _gate = self
+                .registry
+                .lock()
+                .map_err(|_| "Remote registry is unavailable")?;
+            let current = self.hosts.get(&host.id)?;
+            let endpoint = self.servers.endpoint(&current)?;
+            (current, endpoint)
+        };
+        if let Some(listener) = self.on_endpoint.get() {
+            listener(&current, Arc::clone(&endpoint));
+        }
+        Ok(endpoint)
+    }
+
+    /// Hears of every host used, each time it is.
+    pub(crate) fn on_endpoint(&self, listener: EndpointListener) {
+        let _ = self.on_endpoint.set(listener);
     }
 
     fn remember(
@@ -298,29 +380,52 @@ pub async fn remote_host_save(
     .await
 }
 
+/// Forgets a machine. Its copied accounts are deleted first; with `stop`, what runs there ends.
+/// `force` removes it even when the machine cannot be reached. Files there are never deleted.
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_host_remove(
     state: State<'_, Arc<RemoteState>>,
     browser: State<'_, Arc<BrowserService>>,
     service: State<'_, WorkspaceService>,
+    terminals: State<'_, Arc<TerminalManager>>,
     id: String,
+    stop: bool,
+    force: bool,
 ) -> Result<bool, String> {
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     let service = service.inner().clone();
+    let terminals = Arc::clone(terminals.inner());
     work(move || {
+        let host = state.hosts.get(&id)?;
+        let cleaned = if stop {
+            host_sessions::stop_all(&host.alias)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| accounts::remove(&host.alias));
+        if let Err(error) = cleaned
+            && !force
+        {
+            return Err(error);
+        }
         let _gate = state
             .registry
             .lock()
             .map_err(|_| "Remote registry is unavailable")?;
-        if state
-            .checkouts()?
+        let mut checkouts = state.checkouts()?;
+        let gone: Vec<String> = checkouts
             .iter()
-            .any(|workspace| workspace.host_id == id)
-        {
-            return Err("Remove this host's saved checkouts first".to_owned());
+            .filter(|workspace| workspace.host_id == id)
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        for checkout in &gone {
+            terminals.forget_ssh_in(&format!("{}{checkout}", workspace_view::WORKTREE_PREFIX));
+            state.terminals.close_workspace(checkout);
         }
+        checkouts.retain(|workspace| workspace.host_id != id);
+        state.store_checkouts(checkouts)?;
         let removed = state.hosts.remove(&id)?;
         if removed {
             state.servers.remove(&id);
@@ -592,69 +697,23 @@ pub async fn remote_worktree_preview_open(
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     work(move || {
-        let (host, _, endpoint) = remote_parts(&state, &worktree_path)?;
-        let preview = state
-            .previews
-            .start(host, Arc::new(EndpointOpener(endpoint)), port)?;
-        // The page opens only on a ready tunnel, and is rechecked after creation:
-        // a tunnel that drops in between must not leave a page behind.
-        let ready = |state: &RemoteState| {
-            state
-                .previews
-                .get(&preview.id)
-                .ok()
-                .filter(|current| current.state == preview::RemotePreviewState::Ready)
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let current = loop {
-            if let Some(current) = ready(&state) {
-                break current;
-            }
-            if std::time::Instant::now() >= deadline {
-                let detail = state
-                    .previews
-                    .get(&preview.id)
-                    .ok()
-                    .and_then(|current| current.detail)
-                    .unwrap_or_else(|| "The preview tunnel did not connect.".to_owned());
-                return Err(detail);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        };
-        let owner = PageOwner::Workspace {
-            worktree_path: worktree_path.clone(),
-        };
-        {
-            let pages = state
-                .preview_pages
-                .lock()
-                .map_err(|_| "Preview pages are unavailable")?;
-            if let Some(existing) = pages
-                .get(&preview.id)
-                .and_then(|page| browser.page_info(*page))
-                && existing.owner == owner
-                && ready(&state).is_some()
-            {
-                return Ok(existing);
-            }
+        // Only a worktree that is on a host: its pages run there, where `localhost` is the host.
+        remote_parts(&state, &worktree_path)?;
+        let owner = PageOwner::Workspace { worktree_path };
+        let origin = format!("http://localhost:{port}");
+        let open = browser.pages().into_iter().find(|page| {
+            page.owner == owner
+                && page
+                    .url
+                    .strip_prefix(&origin)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        match open {
+            Some(page) => Ok(page),
+            None => browser
+                .new_background_page(owner, &origin)
+                .map_err(|error| error.to_string()),
         }
-        let page = browser
-            .new_background_page(owner.clone(), &current.url)
-            .map_err(|error| error.to_string())?;
-        if ready(&state).is_none() {
-            let _ = browser.close_page(page.id);
-            return Err("The preview tunnel did not stay connected.".to_owned());
-        }
-        let mut pages = state
-            .preview_pages
-            .lock()
-            .map_err(|_| "Preview pages are unavailable")?;
-        if let Some(previous) = pages.insert(preview.id.clone(), page.id)
-            && previous != page.id
-        {
-            let _ = browser.close_page(previous);
-        }
-        Ok(page)
     })
     .await
 }

@@ -94,6 +94,7 @@ impl Servers {
                     directory: host.server_directory.clone(),
                     resources: self.resources.clone(),
                     slot: Mutex::default(),
+                    bulk: Mutex::default(),
                     status: Arc::default(),
                     closed: AtomicBool::new(false),
                 })
@@ -143,6 +144,7 @@ pub(crate) struct Endpoint {
     directory: Option<String>,
     resources: Option<PathBuf>,
     slot: Mutex<Slot>,
+    bulk: Mutex<Option<Arc<Connection>>>,
     status: Arc<Mutex<Status>>,
     closed: AtomicBool,
 }
@@ -162,6 +164,42 @@ impl Endpoint {
         {
             connection.disconnect();
         }
+        if let Ok(mut bulk) = self.bulk.try_lock()
+            && let Some(connection) = bulk.take()
+        {
+            connection.disconnect();
+        }
+    }
+
+    /// The transfer connection, opened on first use once the main one is up. Losing it does
+    /// not change the host's status.
+    pub(crate) fn bulk(&self) -> Result<Arc<Connection>, ConnectionError> {
+        self.connection(false)?;
+        let path = self
+            .slot
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?
+            .installed
+            .clone()
+            .ok_or(ConnectionError::Unavailable)?;
+        let mut bulk = self.bulk.lock().map_err(|_| ConnectionError::Unavailable)?;
+        if self.is_closed() {
+            return Err(ConnectionError::Unavailable);
+        }
+        if let Some(connection) = &*bulk
+            && connection.is_live()
+        {
+            return Ok(Arc::clone(connection));
+        }
+        let connection = Arc::new(Connection::start(
+            &self.alias,
+            &path,
+            &self.id,
+            &Arc::default(),
+            Lane::Bulk,
+        )?);
+        *bulk = Some(Arc::clone(&connection));
+        Ok(connection)
     }
 
     pub(crate) fn connect(&self) -> Result<(), ConnectionError> {
@@ -257,7 +295,7 @@ impl Endpoint {
 
     fn open(&self, slot: &mut Slot) -> Result<Connection, ConnectionError> {
         if let Some(path) = &slot.installed {
-            match Connection::start(&self.alias, path, &self.id, &self.status) {
+            match Connection::start(&self.alias, path, &self.id, &self.status, Lane::Interactive) {
                 Ok(connection) => return Ok(connection),
                 // A server from an older protocol: install this build's instead of
                 // reporting the host unsupported until the app restarts.
@@ -272,7 +310,13 @@ impl Endpoint {
             self.directory.as_deref(),
             self.resources.as_deref(),
         )?;
-        let connection = Connection::start(&self.alias, &path, &self.id, &self.status)?;
+        let connection = Connection::start(
+            &self.alias,
+            &path,
+            &self.id,
+            &self.status,
+            Lane::Interactive,
+        )?;
         slot.installed = Some(path);
         Ok(connection)
     }
@@ -399,6 +443,14 @@ fn full_watch_refresh() -> ServerEvent {
     }
 }
 
+/// A host has two SSH connections, so a large transfer cannot hold back typing, not even in TCP.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Interactive,
+    /// Port previews.
+    Bulk,
+}
+
 pub(crate) struct Connection {
     journal: uuid::Uuid,
     pending: Arc<Mutex<Pending>>,
@@ -417,15 +469,20 @@ impl Connection {
         path: &str,
         host_id: &str,
         status: &Arc<Mutex<Status>>,
+        lane: Lane,
     ) -> Result<Self, ConnectionError> {
-        let launch = format!(
+        let mut launch = format!(
             "exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GH_REPO -u GH_HOST -u GH_DEBUG -u GH_FORCE_TTY -u GH_PAGER -u PAGER {} --stdio {}",
             ssh::shell_word(path),
             ssh::shell_word(host_id),
         );
+        if lane == Lane::Bulk {
+            launch.push_str(" bulk");
+        }
+        let mut command = server_install::server_command(alias, &launch, lane == Lane::Bulk)
+            .map_err(InstallError::Offline)?;
         let mut child = SshChild(
-            server_install::server_command(alias, &launch)
-                .map_err(InstallError::Offline)?
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

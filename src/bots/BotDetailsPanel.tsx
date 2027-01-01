@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from "react";
-import { XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import {
@@ -7,7 +6,6 @@ import {
   type ApprovalMode,
   type BotDetail,
   type BotFace,
-  type Grant,
 } from "@/bindings";
 import { useAvatarLibraryStore } from "@/bots/avatar-library-store";
 import { AvatarStudio } from "@/bots/studio/AvatarStudio";
@@ -18,7 +16,7 @@ import { BotMcpSection } from "@/bots/BotMcpSection";
 import { BotPermissions } from "@/bots/tools/BotPermissions";
 import { BotSecretsSection } from "@/bots/BotSecretsSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
-import type { BotProvider } from "@/bots/bot-colors";
+import { REACHABLE_PROVIDERS, type BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotDefaultProject } from "@/bots/BotDefaultProject";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
@@ -27,7 +25,6 @@ import { HostWebhooks } from "@/bots/HostWebhooks";
 import { BotMoveSection } from "@/bots/BotMoveSection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
 import { ChannelDetails } from "@/bots/ChannelDetails";
-import { DetailRow } from "@/bots/DetailSection";
 import { EnginePicker } from "@/bots/EnginePicker";
 import {
   selectedBotOf,
@@ -46,7 +43,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -75,84 +71,6 @@ export function BotDetailsPanel({
   const channel = useBotsStore(selectedChannelOf);
   if (channel) return <ChannelDetails channel={channel} />;
   return <PickedBotDetails onOpenTriggers={onOpenTriggers} />;
-}
-
-/** The projects a bot may read and orchestrate, with a way to revoke each grant. */
-function BotAccess({ botId }: { botId: string }) {
-  const [grants, setGrants] = useState<Grant[] | null>(null);
-  const [open, setOpen] = useState(false);
-  const text = copy.bots.access;
-
-  useEffect(() => {
-    let current = true;
-    unwrap(commands.botsGrants(botId))
-      .then((found) => {
-        if (current) setGrants(found);
-      })
-      .catch((error: unknown) =>
-        toast.error(text.revokeFailed, { description: errorMessage(error) }),
-      );
-    return () => {
-      current = false;
-    };
-  }, [botId, text.revokeFailed]);
-
-  async function revoke(repoId: string) {
-    try {
-      setGrants(await unwrap(commands.botsRevokeAccess(botId, repoId)));
-    } catch (error) {
-      toast.error(text.revokeFailed, { description: errorMessage(error) });
-    }
-  }
-
-  return (
-    <>
-      <BotConfigRow
-        label={text.projects}
-        summary={
-          grants === null ? text.loading : text.accessCount(grants.length)
-        }
-        onClick={() => setOpen(true)}
-      />
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{text.projects}</DialogTitle>
-            <DialogDescription>{text.projectHint}</DialogDescription>
-          </DialogHeader>
-          {grants === null ? (
-            <p className="text-ui text-muted-foreground">{text.loading}</p>
-          ) : grants.length === 0 ? (
-            <p className="rounded-md border border-dashed border-border px-3 py-6 text-center text-ui text-muted-foreground">
-              {text.none}
-            </p>
-          ) : (
-            <ul role="list" aria-label={text.projects} className="grid gap-1">
-              {grants.map((grant) => (
-                <DetailRow
-                  key={grant.id}
-                  title={grant.name}
-                  action={
-                    <TooltipIconButton
-                      label={text.revokeLabel(grant.name)}
-                      onClick={() => void revoke(grant.id)}
-                    >
-                      <XIcon />
-                    </TooltipIconButton>
-                  }
-                />
-              ))}
-            </ul>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              {text.close}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
 }
 
 /** One approval choice for the bot's tool, command and team actions. */
@@ -566,11 +484,6 @@ function BotDetails({
               value={model}
               onChange={setModel}
             />
-            {provider === "chatgpt" && (
-              <p className="text-meta text-muted-foreground">
-                {text.chatgptCapabilities}
-              </p>
-            )}
             {switchingProvider && (
               <p
                 id={providerChangeNoteId}
@@ -637,9 +550,8 @@ function BotDetails({
         <>
           <BotSkillsSection botId={detail.id} />
           <BotDefaultProject key={detail.id} botId={detail.id} />
-          {detail.provider === "chatgpt" && <BotAccess botId={detail.id} />}
           <BotMcpSection botId={detail.id} />
-          {detail.provider === "claude" && (
+          {REACHABLE_PROVIDERS.includes(detail.provider as BotProvider) && (
             <BotSecretsSection botId={detail.id} />
           )}
           {!builtin && <BotPermissions botId={detail.id} />}

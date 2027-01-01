@@ -78,7 +78,6 @@ export const TEST_CONFIG: AppConfig = {
   updates: { checkAutomatically: true },
   performance: { enabled: false },
   bots: {
-    chatgpt: { enabled: false },
     decider: { enabled: false },
     memory: { capture: true },
     lynx: { enabled: true },

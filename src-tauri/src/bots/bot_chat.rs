@@ -431,7 +431,12 @@ impl BotChat {
             && BotFolder::existing(&self.bots_dir, bot)
                 .ok()
                 .and_then(|folder| folder.settings().ok())
-                .is_some_and(|settings| settings.provider == "claude")
+                .is_some_and(|settings| {
+                    matches!(
+                        settings.provider.as_str(),
+                        "claude" | "chatgpt" | "opencode"
+                    )
+                })
     }
 
     /// Where memory capture reads a conversation of the chat core from.
@@ -1861,7 +1866,7 @@ fn enqueue_image(
         return enqueue(dir, question);
     };
     let provider = folder.settings()?.provider;
-    if !matches!(provider.as_str(), "chatgpt" | "claude") {
+    if !matches!(provider.as_str(), "claude" | "chatgpt" | "opencode") {
         return Err(BotError::InvalidProvider);
     }
     let mut question = question.clone();
@@ -2013,7 +2018,7 @@ mod tests {
             .expect("bot")
             .id
         };
-        let (claude, chatgpt) = (bot("Ada", "claude"), bot("Gil", "chatgpt"));
+        let (claude, other) = (bot("Ada", "claude"), bot("Gil", "grok"));
         chat.open_all_projects(Arc::new(TwoRepos));
         chat.attach_core(Box::new(|_, _| Ok(())));
         let ids = |bot: &str| -> Vec<String> {
@@ -2021,7 +2026,7 @@ mod tests {
             grants.into_iter().map(|grant| grant.id).collect()
         };
         assert_eq!(ids(&claude), ["api", "web"]);
-        assert!(ids(&chatgpt).is_empty());
+        assert!(ids(&other).is_empty());
     }
 
     /// A source asked for the reports of each session, with none waiting.

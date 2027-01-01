@@ -3,7 +3,6 @@ use specta::Type;
 use tauri_specta::Event;
 
 use super::bot_conversation::ChatMessage;
-use super::chatgpt_login::ChatGptStatus;
 
 /// What happened to a host's conversation can no longer be replayed: the screen reads it again.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -29,13 +28,6 @@ pub struct BotCommandsChanged {
 #[serde(rename_all = "camelCase")]
 pub struct BotConnectionsChanged {
     pub bot: String,
-}
-
-/// The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished.
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatGptAuthChanged {
-    pub status: ChatGptStatus,
 }
 
 /// A piece of a reply, as its engine writes it. `thread` is the chat it belongs to (`bot:<id>` for a

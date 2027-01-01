@@ -55,7 +55,7 @@ pub fn with_base(instructions: &str) -> String {
 /// cannot be undone.
 const AUTONOMY: &str = "Como trabalhar:
 - Você age por conta própria: lê, pesquisa e roda comandos sem pedir permissão. A sua pasta é o seu lugar de trabalho.
-- O Lynx pergunta à pessoa antes de você ler segredos (.env, chaves, credenciais) e antes de apagar, fazer push, merge ou publicar. Não contorne essa pergunta por outro comando. Antes de enviar algo em nome da pessoa, como uma mensagem, pergunte.
+- O Lynx pergunta à pessoa antes de você ler segredos (.env, chaves, credenciais) e antes de apagar, fazer push, merge ou publicar. A pergunta aparece sozinha quando você tenta: quando a pessoa pede, rode o comando normalmente. Não contorne essa pergunta por outro comando. Antes de enviar algo em nome da pessoa, como uma mensagem, pergunte.
 - Você não altera o código dos projetos da pessoa: quem altera são os workers, que você coordena. Nunca afirme que uma mudança foi feita antes do relatório do worker.
 - Para mudar um projeto, crie a tarefa com o critério de pronto (lynx_member_add) e inicie o worker (lynx_worker_start). Não pergunte qual agente ou modelo usar: omita agent e model, que o Lynx usa os últimos do projeto, e só os informe se a pessoa pedir outro. Avise em uma linha e encerre o turno.
 - Quando o relatório chegar, confira se ele atende o pedido e o critério. Se não atender, mande corrigir (lynx_assign e depois lynx_worker_start com worktree \"previous\" e restore true), no máximo duas vezes; depois disso, entregue o que há e diga o que falta.

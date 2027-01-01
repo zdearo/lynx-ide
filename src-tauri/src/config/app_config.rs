@@ -245,11 +245,10 @@ impl Default for UsageConfig {
     }
 }
 
-/// Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file.
+/// Bots Lynx runs itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BotsConfig {
-    pub chatgpt: ChatGptBotsConfig,
     pub decider: DeciderBotsConfig,
     pub memory: MemoryBotsConfig,
     pub lynx: LynxBotsConfig,
@@ -288,13 +287,6 @@ impl Default for MemoryBotsConfig {
     fn default() -> Self {
         Self { capture: true }
     }
-}
-
-/// Whether bots may use the ChatGPT plan the user signed in with. Off until the user turns it on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatGptBotsConfig {
-    pub enabled: bool,
 }
 
 /// Offers the local recorder in the app's footer. Off until the user enables it.
@@ -444,7 +436,6 @@ pub(super) const SETTINGS: &[Setting] = &[
     flag("notifications.onNeedsYou"),
     flag("notifications.onUpdate"),
     flag("updates.checkAutomatically"),
-    flag("bots.chatgpt.enabled"),
     flag("bots.decider.enabled"),
     flag("bots.memory.capture"),
     flag("bots.lynx.enabled"),
@@ -850,7 +841,6 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("notifications.onNeedsYou", "false", "2"),
     ("notifications.onUpdate", "false", r#""no""#),
     ("updates.checkAutomatically", "false", r#""no""#),
-    ("bots.chatgpt.enabled", "true", r#""yes""#),
     ("bots.decider.enabled", "true", "1"),
     ("bots.memory.capture", "false", "1"),
     ("bots.lynx.enabled", "false", "1"),
@@ -1350,17 +1340,6 @@ mod tests {
     }
 
     #[test]
-    fn bots_stay_off_until_the_user_turns_them_on() {
-        let (config, issues) = parse(json!({}));
-        assert!(issues.is_empty());
-        assert!(!config.bots.chatgpt.enabled);
-
-        let (config, issues) = parse(json!({ "bots": { "chatgpt": { "enabled": true } } }));
-        assert!(issues.is_empty());
-        assert!(config.bots.chatgpt.enabled);
-    }
-
-    #[test]
     fn memory_capture_is_on_by_default_and_a_bad_value_keeps_it() {
         assert!(parse(json!({})).0.bots.memory.capture);
         let (config, _) = parse(json!({ "bots": { "memory": { "capture": false } } }));
@@ -1380,13 +1359,6 @@ mod tests {
         let (config, issues) = parse(json!({ "bots": { "decider": { "enabled": 1 } } }));
         assert_eq!(keys(&issues), ["bots.decider.enabled"]);
         assert!(!config.bots.decider.enabled);
-    }
-
-    #[test]
-    fn an_invalid_bots_flag_is_reported_and_keeps_the_default() {
-        let (config, issues) = parse(json!({ "bots": { "chatgpt": { "enabled": "yes" } } }));
-        assert_eq!(keys(&issues), ["bots.chatgpt.enabled"]);
-        assert!(!config.bots.chatgpt.enabled);
     }
 
     #[test]

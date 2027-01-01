@@ -39,14 +39,16 @@ describe("with the chat core", () => {
   });
 });
 
-it("keeps ChatGPT bots and automated threads on the older engine", () => {
+it("keeps unreachable providers and automated threads on the older engine", () => {
   const state = {
     bots: [
       { id: "ada", provider: "claude" },
       { id: "gil", provider: "chatgpt" },
+      { id: "gus", provider: "grok" },
     ] as BotSummary[],
   };
   expect(inChatCore(state, "ada", "a1")).toBe(true);
   expect(inChatCore(state, "ada", `auto-${"0".repeat(32)}`)).toBe(false);
-  expect(inChatCore(state, "gil", "a1")).toBe(false);
+  expect(inChatCore(state, "gil", "a1")).toBe(true);
+  expect(inChatCore(state, "gus", "a1")).toBe(false);
 });

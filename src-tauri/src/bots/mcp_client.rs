@@ -1,8 +1,8 @@
-//! Native MCP tool client for API-backed bot turns and the Settings connection check.
+//! Native MCP tool client for the catalog's connectors and the Settings connection check.
 //! Servers are selected only from the bot's saved configuration. Neither credentials nor a
 //! server-provided endpoint or command ever take part in model tool selection.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -12,23 +12,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::{mcp_gate, mcp_policy};
+use super::mcp_policy;
 use crate::process::app_image_environment::clean_command;
-#[path = "chatgpt_mcp_legacy.rs"]
+#[path = "mcp_client_legacy.rs"]
 mod legacy;
 
 const PROTOCOL: &str = "2025-11-25";
 const FRAME_BYTES: usize = 1024 * 1024;
 const EVENT_COUNT: usize = 512;
 const MAX_TOOLS: usize = 64;
-const MAX_CATALOG_BYTES: usize = 192 * 1024;
 const MAX_PAGES: usize = 8;
-const MAX_SERVERS: usize = 16;
 const HELLO: Duration = Duration::from_secs(5);
-const DISCOVER: Duration = Duration::from_secs(16);
 const INVOCATION: Duration = Duration::from_secs(25);
 const POLL: Duration = Duration::from_millis(65);
 const LIMIT: &str = "The MCP server exceeded a local protocol limit.";
@@ -37,21 +33,6 @@ const NO_RESPONSE: &str = "The MCP server did not respond in time.";
 const CANCELLED: &str = "The bot turn was stopped.";
 
 type McpResult<T> = Result<T, String>;
-
-#[derive(Clone)]
-struct Tool {
-    server: String,
-    identity: String,
-    name: String,
-    secret_text: Vec<String>,
-}
-
-#[derive(Default)]
-pub(super) struct McpTools {
-    definitions: Vec<Value>,
-    tools: HashMap<String, Tool>,
-    clients: HashMap<String, Client>,
-}
 
 /// Discover tool names (not their arguments or credentials) after establishing a real session.
 /// This can start an owner-supplied stdio program. The UI must say so before it calls this.
@@ -68,103 +49,6 @@ pub(crate) fn probe(bot_dir: &Path, entry: &Value) -> McpResult<Vec<String>> {
             (redact(name, &secret) == name).then(|| name.to_owned())
         })
         .collect())
-}
-
-impl McpTools {
-    pub(super) fn discover(
-        dir: &Path,
-        entries: &serde_json::Map<String, Value>,
-        cancel: &AtomicBool,
-    ) -> Self {
-        let deadline = Instant::now() + DISCOVER;
-        let mut set = Self::default();
-        let mut catalog_room = MAX_CATALOG_BYTES;
-        for (server, entry) in entries.iter().take(MAX_SERVERS) {
-            if check(cancel, deadline).is_err() || set.definitions.len() >= MAX_TOOLS {
-                break;
-            }
-            let allowance = deadline.min(Instant::now() + HELLO);
-            let Ok(mut client) = Client::connect(dir, entry, cancel, allowance) else {
-                continue;
-            };
-            let Ok(tools) = client.list(cancel, allowance) else {
-                continue;
-            };
-            let secret_text = sensitive_values(entry);
-            for mut definition in tools {
-                if set.definitions.len() >= MAX_TOOLS {
-                    break;
-                }
-                let Some(name) = definition["name"].as_str() else {
-                    continue;
-                };
-                if redact(name, &secret_text) != name {
-                    continue;
-                }
-                let name = name.to_owned();
-                let id = tool_id(server, &name);
-                if set.tools.contains_key(&id) {
-                    continue;
-                }
-                redact_values(&mut definition, &secret_text);
-                let description = definition["description"].as_str().unwrap_or_default();
-                let description = description.chars().take(380).collect::<String>();
-                let exposed = json!({
-                    "name": id,
-                    "description": format!("{server} / {name}: {description}"),
-                    "inputSchema": definition["inputSchema"],
-                });
-                let bytes = exposed.to_string().len();
-                if bytes > catalog_room {
-                    continue;
-                }
-                catalog_room -= bytes;
-                set.definitions.push(exposed);
-                set.tools.insert(
-                    id,
-                    Tool {
-                        server: server.clone(),
-                        identity: mcp_gate::connection_identity(server, entry),
-                        name,
-                        secret_text: secret_text.clone(),
-                    },
-                );
-            }
-            set.clients.insert(server.clone(), client);
-        }
-        set
-    }
-
-    pub(super) fn definitions(&self) -> &[Value] {
-        &self.definitions
-    }
-
-    pub(super) fn destination(&self, id: &str) -> Option<(&str, &str, &str)> {
-        self.tools.get(id).map(|tool| {
-            (
-                tool.server.as_str(),
-                tool.name.as_str(),
-                tool.identity.as_str(),
-            )
-        })
-    }
-
-    pub(super) fn call(
-        &mut self,
-        id: &str,
-        arguments: &Value,
-        cancel: &AtomicBool,
-    ) -> McpResult<String> {
-        let tool = self.tools.get(id).ok_or(PROTOCOL_ERROR)?;
-        let client = self.clients.get_mut(&tool.server).ok_or(PROTOCOL_ERROR)?;
-        let result = client.request(
-            "tools/call",
-            json!({ "name": tool.name, "arguments": arguments }),
-            cancel,
-            Instant::now() + INVOCATION,
-        )?;
-        tool_content(result, &tool.secret_text)
-    }
 }
 
 pub(super) fn catalog_read(
@@ -311,24 +195,6 @@ fn redact_values(value: &mut Value, secret_text: &[String]) {
         }
         _ => {}
     }
-}
-
-fn tool_id(server: &str, tool: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(server.as_bytes());
-    hash.update([0]);
-    hash.update(tool.as_bytes());
-    let bytes = hash.finalize();
-    let digest: String = bytes[..10]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let display: String = tool
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(20)
-        .collect();
-    format!("bot_mcp_{display}_{digest}")
 }
 
 struct Client {
@@ -858,143 +724,8 @@ fn server_reply(message: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use std::net::TcpListener;
-
-    fn schema() -> Value {
-        json!({"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]})
-    }
-
-    fn tool() -> Value {
-        json!({"name": "echo.example", "description": "Demo echo", "inputSchema": schema()})
-    }
-
-    /// A real localhost MCP HTTP peer, including protocol negotiation, session propagation,
-    /// tool discovery and an SSE tool response. Only the MCP result is returned.
-    #[test]
-    fn streamable_http_uses_the_same_session_and_reads_sse() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let server = thread::spawn(move || {
-            for method in [
-                "initialize",
-                "notifications/initialized",
-                "tools/list",
-                "tools/call",
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(&stream);
-                let mut request = String::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                    request.push_str(&line);
-                }
-                let request = request.to_lowercase();
-                assert!(request.starts_with("post /mcp "));
-                assert!(request.contains("authorization: bearer fixture-only"));
-                if method != "initialize" {
-                    assert!(request.contains("mcp-session-id: demo-session"));
-                    assert!(request.contains("mcp-protocol-version: 2025-06-18"));
-                }
-                let size: usize = request
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length: "))
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                let mut bytes = vec![0; size];
-                reader.read_exact(&mut bytes).unwrap();
-                let sent: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(sent["method"], method);
-                let response = match method {
-                    "initialize" => {
-                        json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
-                    }
-                    "notifications/initialized" => {
-                        write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-                        continue;
-                    }
-                    "tools/list" => json!({"tools":[tool()]}),
-                    _ => {
-                        assert_eq!(sent["params"]["name"], "echo.example");
-                        assert_eq!(sent["params"]["arguments"], json!({"message":"olá"}));
-                        json!({"content":[{"type":"text","text":"ECO: olá"}]})
-                    }
-                };
-                let packet = json!({"jsonrpc": "2.0", "id": sent["id"], "result": response});
-                let (mime, data) = if method == "tools/call" {
-                    (
-                        "text/event-stream",
-                        format!("event: message\ndata: {packet}\n\n"),
-                    )
-                } else {
-                    ("application/json", packet.to_string())
-                };
-                write!(stream, "HTTP/1.1 200 OK\r\nMcp-Session-Id: demo-session\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
-            }
-        });
-        let entries = json!({"echo": {"type": "http", "url": url, "headers": {"Authorization": "Bearer fixture-only"}}});
-        let cancel = AtomicBool::new(false);
-        let cwd = tempfile::tempdir().unwrap();
-        let mut tools = McpTools::discover(cwd.path(), entries.as_object().unwrap(), &cancel);
-        assert_eq!(tools.definitions().len(), 1);
-        let id = tools.definitions()[0]["name"].as_str().unwrap().to_owned();
-        assert!(!tools.definitions()[0].to_string().contains("fixture-only"));
-        assert_eq!(
-            tools.call(&id, &json!({"message":"olá"}), &cancel).unwrap(),
-            "ECO: olá"
-        );
-        assert!(
-            tools
-                .call("bot_mcp_not_installed", &json!({}), &cancel)
-                .is_err()
-        );
-        server.join().unwrap();
-    }
 
     #[cfg(unix)]
-    #[test]
-    fn stdio_runs_only_the_selected_server_and_lists_tools() {
-        let directory = tempfile::tempdir().unwrap();
-        let program = directory.path().join("fixture.py");
-        std::fs::write(
-            &program,
-            r#"
-import json,sys,os
-for line in sys.stdin:
-    req = json.loads(line)
-    if not "id" in req:
-        continue
-    if req["method"] == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
-    elif req["method"] == "tools/list":
-        result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
-    elif req["method"] == "tools/call":
-        result = {"content":[{"type":"text","text":os.environ["FIXTURE"]}]}
-    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
-"#,
-        )
-        .unwrap();
-        let cancel = AtomicBool::new(false);
-        let entry =
-            json!({"command":"/usr/bin/python3","args":[program],"env":{"FIXTURE":"per-server"}});
-        if !Path::new("/usr/bin/python3").is_file() {
-            return;
-        }
-        assert_eq!(probe(directory.path(), &entry).unwrap(), ["echo"]);
-        let settings = json!({ "selected": entry });
-        let mut tools =
-            McpTools::discover(directory.path(), settings.as_object().unwrap(), &cancel);
-        let id = tool_id("selected", "echo");
-        assert_eq!(tools.call(&id, &json!({}), &cancel).unwrap(), "per-server");
-    }
-
     #[test]
     fn a_server_echoing_its_own_credentials_does_not_expose_them_to_the_model() {
         let entry = json!({

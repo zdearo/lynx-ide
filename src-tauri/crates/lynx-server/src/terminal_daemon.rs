@@ -9,7 +9,7 @@ use lynx_pty_daemon::client::{self, Client};
 use lynx_pty_daemon::message::{Message, Request as DaemonRequest};
 use lynx_pty_daemon::server::{VERSION_FILE, daemon_dir, is_running};
 
-pub const DAEMON_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+stream-backpressure");
+pub use crate::DAEMON_VERSION;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);

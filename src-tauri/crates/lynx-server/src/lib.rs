@@ -3,6 +3,8 @@ pub mod protocol;
 pub mod rpc;
 
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
+/// Outside the Linux-only daemon: the app on any system compares it with a host's.
+pub const DAEMON_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+stream-backpressure");
 
 #[cfg(target_os = "linux")]
 pub mod bot_daemon;

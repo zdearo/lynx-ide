@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use lynx_pty_daemon::server::VERSION_FILE;
-use lynx_server::terminal_daemon::DAEMON_VERSION;
+use lynx_server::DAEMON_VERSION;
 
 use super::host_setup::{self, HostSetupReport};
 use super::ssh_io::{RemoteTerminalInvocation, run_capped};

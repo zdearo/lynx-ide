@@ -34,7 +34,7 @@ pub struct CheckResult {
 /// Check output is local evidence, not a reply template: tracked source and test logs may contain
 /// private data.
 pub fn run(
-    checkout: &Path,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] checkout: &Path,
     profile: &CheckProfile,
     expected_sha: &str,
 ) -> Result<CheckResult, String> {

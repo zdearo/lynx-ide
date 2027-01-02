@@ -26,6 +26,7 @@ Máquinas remotas que funcionam como este computador
 
 - Agentes instalados no host são encontrados pelo PATH do login.
 - O terminal remoto volta a mostrar o que é digitado.
+- Mensagens longas não passam mais da borda do balão na conversa.
 
 ### en
 
@@ -51,6 +52,7 @@ Remote machines that work like this computer
 
 - Agents installed on the host are found through the login PATH.
 - The remote terminal shows what you type again.
+- Long messages no longer run past their bubble in a conversation.
 
 ## 0.15.0
 

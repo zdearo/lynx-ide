@@ -230,8 +230,6 @@ pub struct ChatSessions {
     /// Absent in tests: the agent then runs without the Lynx tools.
     tools: OnceLock<Arc<dyn SessionTools>>,
     profiles: OnceLock<Profiles>,
-    /// What some conversations are told beyond the usual context, such as a worker's role.
-    briefs: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -252,7 +250,6 @@ impl ChatSessions {
             slots: Mutex::default(),
             tools: OnceLock::new(),
             profiles: OnceLock::new(),
-            briefs: Mutex::default(),
         }
     }
 
@@ -281,14 +278,24 @@ impl ChatSessions {
     }
 
     /// Adds `instructions` to the system context of `session`, from its next process on.
+    /// Kept on disk: a worker written to after this process started again still has them.
     pub fn brief(&self, session: &str, instructions: &str) {
-        lock(&self.briefs).insert(session.to_owned(), instructions.to_owned());
+        let file = self.brief_file(session);
+        let written = std::fs::create_dir_all(self.home.join("chat"))
+            .and_then(|()| std::fs::write(file, instructions));
+        if let Err(error) = written {
+            log::error!("could not keep what a conversation is told: {error}");
+        }
+    }
+
+    fn brief_file(&self, session: &str) -> PathBuf {
+        self.home.join("chat").join(format!("brief-{session}.md"))
     }
 
     fn context_of(&self, session: &str) -> String {
-        match lock(&self.briefs).get(session) {
-            Some(brief) => format!("{}\n\n{brief}", self.context()),
-            None => self.context(),
+        match std::fs::read_to_string(self.brief_file(session)) {
+            Ok(brief) => format!("{}\n\n{brief}", self.context()),
+            Err(_) => self.context(),
         }
     }
 
@@ -541,6 +548,7 @@ impl ChatSessions {
         if let Some(tools) = self.tools.get() {
             tools.forget(id);
         }
+        let _ = std::fs::remove_file(self.brief_file(id));
     }
 
     /// Ends the process and keeps everything else.
@@ -627,7 +635,7 @@ impl ChatSessions {
         let directory: &Path = &self.home.join("chat");
         std::fs::create_dir_all(directory)?;
         // A briefed conversation has a file of its own; the others share one.
-        let file = match lock(&self.briefs).contains_key(session) {
+        let file = match self.brief_file(session).is_file() {
             true => directory.join(format!("context-{session}.md")),
             false => directory.join("lynx-context.md"),
         };
@@ -656,6 +664,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn what_a_worker_was_told_outlives_the_process_that_was_told() {
+        let home = tempfile::tempdir().expect("home");
+        let sessions = || super::ChatSessions::new(home.path().to_owned(), |_, _| {});
+        sessions().brief("worker-1", "Do only your task.");
+        let later = sessions();
+        assert!(later.context_of("worker-1").ends_with("Do only your task."));
+        assert_eq!(later.context_of("worker-2"), later.context());
+        later.close("worker-1");
+        assert_eq!(later.context_of("worker-1"), later.context());
+    }
+
     use std::sync::mpsc;
     use std::time::Duration;
 

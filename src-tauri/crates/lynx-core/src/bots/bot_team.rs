@@ -31,7 +31,11 @@ pub fn prepare_bot_worktree_team(
     {
         return Ok(None);
     }
-    let role = bot_folder::detail(bots_dir, bot)?.name;
+    // A bot of a host (`<bot>@<host>`) has no folder here: it goes by its id.
+    let role = match bot.split_once('@') {
+        Some((name, _)) => name.to_owned(),
+        None => bot_folder::detail(bots_dir, bot)?.name,
+    };
     match team.add_member(NewTeamMember::Bot {
         bot_id: bot.to_owned(),
         role,

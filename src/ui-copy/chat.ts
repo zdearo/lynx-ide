@@ -24,9 +24,12 @@ export const chatCopy = {
     composerPlaceholder: "Ask for a change…",
     send: "Send",
     queued: "Waiting to be sent",
+    waitingMachine: "Waiting for its machine",
     files: "Files",
     imageTitle: "Image",
     attach: "Attach images or files",
+    attachFailed:
+      "Could not attach. A remote machine takes images and text files up to 500 KB.",
     enlarge: (name: string) => `Enlarge ${name}`,
     attached: (n: number) => `Attached image ${n}`,
     removeImage: (n: number) => `Remove image ${n}`,

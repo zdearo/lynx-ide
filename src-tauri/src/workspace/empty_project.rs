@@ -1,11 +1,16 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use lynx_server::rpc::validate_origin;
 
 use crate::error::AppError;
 use crate::git::git_command::git;
 
 use super::workspace_service::MAX_NAME_LENGTH;
+
+const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Characters that Windows, macOS and Linux refuse in a folder name.
 const FORBIDDEN_CHARS: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -41,8 +46,33 @@ pub fn create_empty_project(parent: &Path, name: &str) -> Result<PathBuf, AppErr
     Ok(target)
 }
 
+/// Clones `url` into a new folder of `parent`, named after the repository.
+pub fn clone_project(parent: &Path, url: &str) -> Result<PathBuf, AppError> {
+    let url = validate_origin(url.trim()).map_err(AppError::TaskFailed)?;
+    let name = validate_project_name(repository_name(url))?;
+    let target = parent.join(&name);
+    if target.exists() {
+        return Err(AppError::AlreadyExists(target.display().to_string()));
+    }
+    git(parent)
+        .args(["clone", "--quiet", "--", url, &name])
+        .timeout(CLONE_TIMEOUT)
+        .run()?;
+    Ok(target)
+}
+
+/// The last part of a repository URL, without `.git`.
+pub(crate) fn repository_name(url: &str) -> &str {
+    let leaf = url
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or_default();
+    leaf.strip_suffix(".git").unwrap_or(leaf)
+}
+
 /// The name becomes the folder and the repo name, so it must be one plain folder name.
-fn validate_project_name(raw: &str) -> Result<String, AppError> {
+pub(crate) fn validate_project_name(raw: &str) -> Result<String, AppError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(AppError::InvalidName(
@@ -73,6 +103,17 @@ fn validate_project_name(raw: &str) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_clone_is_named_after_its_repository() {
+        for url in [
+            "https://example.test/team/web.git",
+            "git@example.test:web.git",
+            "https://example.test/web/",
+        ] {
+            assert_eq!(super::repository_name(url), "web", "{url}");
+        }
+    }
+
     use super::*;
 
     #[test]

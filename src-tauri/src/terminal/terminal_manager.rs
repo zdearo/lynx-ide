@@ -1234,6 +1234,16 @@ impl TerminalManager {
         }
     }
 
+    /// Whether the host of an SSH session whose connection ended may still run it: it says so, or
+    /// cannot be asked.
+    pub fn host_may_hold(&self, id: &str) -> bool {
+        let session = self.sessions().get(id).cloned();
+        session
+            .as_ref()
+            .and_then(|session| session.ssh_target())
+            .is_some_and(|ssh| ssh.exists(id).unwrap_or(true))
+    }
+
     pub fn list(&self) -> Vec<TerminalInfo> {
         let sessions = self.sessions();
         let mut infos: Vec<TerminalInfo> = sessions
@@ -1357,6 +1367,37 @@ impl TerminalManager {
             return Ok(());
         }
         self.close_restorable(id)
+    }
+
+    /// Drops the tabs of a machine being removed. Nothing is sent to it: what still runs there
+    /// keeps running.
+    pub(crate) fn forget_ssh_in(&self, worktree: &str) {
+        let mut ids: Vec<String> = self
+            .sessions()
+            .iter()
+            .filter(|(_, session)| session.info().worktree_path == worktree)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.extend(
+            self.restorable()
+                .values()
+                .filter(|record| record.worktree_path == worktree)
+                .map(|record| record.id.clone()),
+        );
+        for id in ids {
+            let session = self.sessions().remove(&id);
+            if let Some(session) = session {
+                session.mark_ssh_closed();
+                self.inner.hooks.unregister(&id);
+                self.inner.owners.remove(&id);
+                session.terminate();
+            }
+            self.restorable().remove(&id);
+            if let Err(error) = self.forget_ssh_record(&id) {
+                log::warn!("could not forget a remote terminal: {error}");
+            }
+            self.inner.sink.closed(&id);
+        }
     }
 
     /// Expired one-task terminals are closed without ever reattaching their streams.

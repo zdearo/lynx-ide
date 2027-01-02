@@ -50,11 +50,11 @@ interface RemoteState {
     alias: string,
     prepared?: boolean,
     directory?: string,
-  ): Promise<void>;
+  ): Promise<Host>;
   setServerDirectory(id: string, directory: string): Promise<void>;
   refreshHostStatus(): Promise<void>;
   recordHostReachable(id: string): void;
-  removeHost(id: string): Promise<void>;
+  removeHost(id: string, stop?: boolean, force?: boolean): Promise<void>;
   probe(id: string): Promise<void>;
   recordCheckout(checkout: Checkout): boolean;
   startPreview(hostId: string, port: number): Promise<void>;
@@ -179,6 +179,7 @@ export function createRemoteStore(api: RemoteApi) {
           };
         });
         if (prepared) get().recordHostReachable(host.id);
+        return host;
       },
       async setServerDirectory(id, directory) {
         const host = get().hosts.find((item) => item.id === id);
@@ -241,9 +242,9 @@ export function createRemoteStore(api: RemoteApi) {
         start("probe", id);
         set((s) => ({ probes: { ...s.probes, [id]: { phase: "reachable" } } }));
       },
-      async removeHost(id) {
+      async removeHost(id, stop = false, force = false) {
         if (!hasHost(id)) return;
-        await api.removeHost(id);
+        await api.removeHost(id, stop, force);
         start("hosts");
         start("checkouts");
         start("probe", id);

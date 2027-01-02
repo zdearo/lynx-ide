@@ -17,6 +17,9 @@ zig="${ZIG:-zig}"
 tools="$(mktemp -d)"
 trap 'rm -rf "$tools"' EXIT
 
+# One daemon serves every chat of a host: a panic ends its thread, not all of them.
+export CARGO_PROFILE_RELEASE_PANIC=unwind
+
 for target in "$@"; do
     case "$target" in
         x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;;

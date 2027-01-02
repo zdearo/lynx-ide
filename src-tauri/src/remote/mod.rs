@@ -1,12 +1,19 @@
 //! SSH checkouts share the normal Projects, Team and terminal interfaces. An opaque
 //! worktree key resolves to an authenticated host before any remote operation.
 
+pub mod accounts;
 mod bootstrap;
 #[cfg(all(test, unix))]
 mod bot_tests;
+#[cfg(test)]
+mod browser_real_host_test;
 pub mod host_commands;
+pub(crate) mod host_script;
+pub mod host_sessions;
 mod host_setup;
 pub mod hosts;
+pub mod machine_check;
+pub mod machine_commands;
 pub mod preview;
 #[cfg(all(test, unix))]
 mod real_host_tests;
@@ -16,15 +23,17 @@ pub(crate) mod server_connection;
 mod server_fixture;
 mod server_install;
 pub mod ssh;
+pub mod ssh_config;
 mod ssh_io;
 pub mod terminal;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;
 
+use lynx_core::orchestration::WORKTREE_PREFIX;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -32,14 +41,17 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
 use crate::browser::{BrowserService, PageOwner};
+use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_service::WorkspaceService;
 
 use crate::persistence::AppDatabase;
+use crate::workspace::empty_project::validate_project_name;
 use hosts::{HostRegistry, RemoteHost};
 use lynx_server::rpc::{Operation, RemoteCheckout, Request, validate_origin};
 use preview::{EndpointOpener, RemotePreview, RemotePreviews};
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
+const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_CHECKOUTS: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -81,6 +93,48 @@ pub struct RemoteState {
     previews: RemotePreviews,
     preview_pages: Mutex<BTreeMap<String, u32>>,
     terminals: RemoteTerminals,
+    on_endpoint: OnceLock<EndpointListener>,
+}
+
+type EndpointListener = Box<dyn Fn(&RemoteHost, Arc<server_connection::Endpoint>) + Send + Sync>;
+
+impl crate::browser::engine_link::RemoteEngines for RemoteState {
+    fn resolve(
+        &self,
+        worktree_key: &str,
+    ) -> Result<Option<crate::browser::engine_link::RemoteEngine>, String> {
+        let Some((host, workspace)) = self.workspace_for_key(worktree_key)? else {
+            return Ok(None);
+        };
+        Ok(Some(crate::browser::engine_link::RemoteEngine {
+            endpoint: self.endpoint(&host)?,
+            host_id: host.id,
+            host_name: host.alias,
+            path: workspace.checkout.path,
+        }))
+    }
+
+    fn host(
+        &self,
+        host_id: &str,
+    ) -> Result<Option<crate::browser::engine_link::RemoteEngine>, String> {
+        let host = self.hosts.get(host_id)?;
+        Ok(Some(crate::browser::engine_link::RemoteEngine {
+            endpoint: self.endpoint(&host)?,
+            host_id: host.id,
+            host_name: host.alias,
+            // A bot's pages belong to no worktree.
+            path: String::new(),
+        }))
+    }
+
+    fn worktree_key(&self, host_id: &str, path: &str) -> Option<String> {
+        self.checkouts()
+            .ok()?
+            .into_iter()
+            .find(|workspace| workspace.host_id == host_id && workspace.checkout.path == path)
+            .map(|workspace| format!("{WORKTREE_PREFIX}{}", workspace.id))
+    }
 }
 
 impl RemoteState {
@@ -108,11 +162,25 @@ impl RemoteState {
             previews: RemotePreviews::default(),
             preview_pages: Mutex::new(BTreeMap::new()),
             terminals: RemoteTerminals::default(),
+            on_endpoint: OnceLock::new(),
         }
     }
 
     pub(crate) fn host_label(&self, id: &str) -> Option<String> {
         self.hosts.get(id).ok().map(|host| host.label)
+    }
+
+    /// Every registered host, as `(id, label)`.
+    pub(crate) fn host_labels(&self) -> Vec<(String, String)> {
+        let hosts = self.hosts.list().unwrap_or_default();
+        hosts
+            .into_iter()
+            .map(|host| (host.id, host.label))
+            .collect()
+    }
+
+    pub(crate) fn host_alias(&self, id: &str) -> Result<String, String> {
+        Ok(self.hosts.get(id)?.alias)
     }
 
     /// The hosts whose connection is up now.
@@ -162,12 +230,24 @@ impl RemoteState {
         &self,
         host: &RemoteHost,
     ) -> Result<Arc<server_connection::Endpoint>, String> {
-        let _gate = self
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
-        let current = self.hosts.get(&host.id)?;
-        self.servers.endpoint(&current)
+        let (current, endpoint) = {
+            let _gate = self
+                .registry
+                .lock()
+                .map_err(|_| "Remote registry is unavailable")?;
+            let current = self.hosts.get(&host.id)?;
+            let endpoint = self.servers.endpoint(&current)?;
+            (current, endpoint)
+        };
+        if let Some(listener) = self.on_endpoint.get() {
+            listener(&current, Arc::clone(&endpoint));
+        }
+        Ok(endpoint)
+    }
+
+    /// Hears of every host used, each time it is.
+    pub(crate) fn on_endpoint(&self, listener: EndpointListener) {
+        let _ = self.on_endpoint.set(listener);
     }
 
     fn remember(
@@ -234,6 +314,24 @@ impl RemoteState {
         source: RemoteWorkspace,
     ) -> Result<RemoteWorkspace, String> {
         self.remember(host, checkout, Some(ProjectPlacement::related_to(source)))
+    }
+
+    /// The key of the checkout at `path` of a host, registering it under the project it belongs to.
+    pub(crate) fn register_worktree(&self, host: &str, path: String) -> Result<String, String> {
+        let host = self.hosts.get(host)?;
+        let checkout: RemoteCheckout = self
+            .endpoint(&host)?
+            .call(Request::Inspect { path })
+            .map_err(|error| error.to_string())?;
+        let source = self
+            .checkouts()?
+            .into_iter()
+            .find(|one| {
+                one.host_id == host.id && one.checkout.git_common_dir == checkout.git_common_dir
+            })
+            .ok_or("That project is no longer registered on this host.")?;
+        let saved = self.remember_related(&host, checkout, source)?;
+        Ok(format!("{}{}", workspace_view::WORKTREE_PREFIX, saved.id))
     }
 
     fn workspace(&self, id: &str) -> Result<(RemoteHost, RemoteWorkspace), String> {
@@ -329,29 +427,52 @@ pub async fn remote_host_save(
     .await
 }
 
+/// Forgets a machine. Its copied accounts are deleted first; with `stop`, what runs there ends.
+/// `force` removes it even when the machine cannot be reached. Files there are never deleted.
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_host_remove(
     state: State<'_, Arc<RemoteState>>,
     browser: State<'_, Arc<BrowserService>>,
     service: State<'_, WorkspaceService>,
+    terminals: State<'_, Arc<TerminalManager>>,
     id: String,
+    stop: bool,
+    force: bool,
 ) -> Result<bool, String> {
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     let service = service.inner().clone();
+    let terminals = Arc::clone(terminals.inner());
     work(move || {
+        let host = state.hosts.get(&id)?;
+        let cleaned = if stop {
+            host_sessions::stop_all(&host.alias)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| accounts::remove(&host.alias));
+        if let Err(error) = cleaned
+            && !force
+        {
+            return Err(error);
+        }
         let _gate = state
             .registry
             .lock()
             .map_err(|_| "Remote registry is unavailable")?;
-        if state
-            .checkouts()?
+        let mut checkouts = state.checkouts()?;
+        let gone: Vec<String> = checkouts
             .iter()
-            .any(|workspace| workspace.host_id == id)
-        {
-            return Err("Remove this host's saved checkouts first".to_owned());
+            .filter(|workspace| workspace.host_id == id)
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        for checkout in &gone {
+            terminals.forget_ssh_in(&format!("{}{checkout}", workspace_view::WORKTREE_PREFIX));
+            state.terminals.close_workspace(checkout);
         }
+        checkouts.retain(|workspace| workspace.host_id != id);
+        state.store_checkouts(checkouts)?;
         let removed = state.hosts.remove(&id)?;
         if removed {
             state.servers.remove(&id);
@@ -455,6 +576,54 @@ pub async fn remote_project_import(
         let checkout = state
             .endpoint(&host)?
             .call(Request::Inspect { path })
+            .map_err(|error| error.to_string())?;
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement {
+                scope_id: scope,
+                ..ProjectPlacement::default()
+            }),
+        )
+    })
+    .await
+}
+
+/// A new empty repository in a folder of the host. The names travel on stdin.
+const CREATE_PROJECT: &str = r#"IFS= read -r parent && IFS= read -r name && cd "$parent" &&
+mkdir -- "$name" && { git init --quiet -- "$name" || { rmdir -- "$name"; exit 1; }; }"#;
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_project_create(
+    state: State<'_, Arc<RemoteState>>,
+    host_id: String,
+    parent: String,
+    name: String,
+    scope_id: Option<String>,
+) -> Result<RemoteWorkspace, String> {
+    let scope = project_scope(scope_id)?;
+    let name = validate_project_name(&name).map_err(|error| error.to_string())?;
+    if !parent.starts_with('/') || parent.contains(['\n', '\r']) {
+        return Err("Choose a folder on the machine".to_owned());
+    }
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let host = state.hosts.get(&host_id)?;
+        if state.checkouts()?.len() >= MAX_CHECKOUTS {
+            return Err("Remove a saved checkout before adding another".to_owned());
+        }
+        host_script::run(
+            &host.alias,
+            CREATE_PROJECT,
+            format!("{parent}\n{name}\n").into_bytes(),
+            CREATE_TIMEOUT,
+        )?;
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Inspect {
+                path: format!("{}/{name}", parent.trim_end_matches('/')),
+            })
             .map_err(|error| error.to_string())?;
         state.remember(
             &host,
@@ -623,69 +792,23 @@ pub async fn remote_worktree_preview_open(
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     work(move || {
-        let (host, _, endpoint) = remote_parts(&state, &worktree_path)?;
-        let preview = state
-            .previews
-            .start(host, Arc::new(EndpointOpener(endpoint)), port)?;
-        // The page opens only on a ready tunnel, and is rechecked after creation:
-        // a tunnel that drops in between must not leave a page behind.
-        let ready = |state: &RemoteState| {
-            state
-                .previews
-                .get(&preview.id)
-                .ok()
-                .filter(|current| current.state == preview::RemotePreviewState::Ready)
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let current = loop {
-            if let Some(current) = ready(&state) {
-                break current;
-            }
-            if std::time::Instant::now() >= deadline {
-                let detail = state
-                    .previews
-                    .get(&preview.id)
-                    .ok()
-                    .and_then(|current| current.detail)
-                    .unwrap_or_else(|| "The preview tunnel did not connect.".to_owned());
-                return Err(detail);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        };
-        let owner = PageOwner::Workspace {
-            worktree_path: worktree_path.clone(),
-        };
-        {
-            let pages = state
-                .preview_pages
-                .lock()
-                .map_err(|_| "Preview pages are unavailable")?;
-            if let Some(existing) = pages
-                .get(&preview.id)
-                .and_then(|page| browser.page_info(*page))
-                && existing.owner == owner
-                && ready(&state).is_some()
-            {
-                return Ok(existing);
-            }
+        // Only a worktree that is on a host: its pages run there, where `localhost` is the host.
+        remote_parts(&state, &worktree_path)?;
+        let owner = PageOwner::Workspace { worktree_path };
+        let origin = format!("http://localhost:{port}");
+        let open = browser.pages().into_iter().find(|page| {
+            page.owner == owner
+                && page
+                    .url
+                    .strip_prefix(&origin)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        match open {
+            Some(page) => Ok(page),
+            None => browser
+                .new_background_page(owner, &origin)
+                .map_err(|error| error.to_string()),
         }
-        let page = browser
-            .new_background_page(owner.clone(), &current.url)
-            .map_err(|error| error.to_string())?;
-        if ready(&state).is_none() {
-            let _ = browser.close_page(page.id);
-            return Err("The preview tunnel did not stay connected.".to_owned());
-        }
-        let mut pages = state
-            .preview_pages
-            .lock()
-            .map_err(|_| "Preview pages are unavailable")?;
-        if let Some(previous) = pages.insert(preview.id.clone(), page.id)
-            && previous != page.id
-        {
-            let _ = browser.close_page(previous);
-        }
-        Ok(page)
     })
     .await
 }
@@ -802,4 +925,35 @@ pub async fn remote_terminal_close(
             .map_err(|error| error.to_string())
     })
     .await
+}
+
+#[cfg(all(test, unix))]
+mod create_project_tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn run(parent: &std::path::Path, name: &str) -> bool {
+        let mut child = Command::new("sh")
+            .args(["-c", super::CREATE_PROJECT])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = format!("{}\n{name}\n", parent.display());
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait().unwrap().success()
+    }
+
+    #[test]
+    fn the_host_script_makes_a_repository_and_never_reuses_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(run(dir.path(), "my notes $(x)"));
+        assert!(dir.path().join("my notes $(x)/.git").is_dir());
+        assert!(!run(dir.path(), "my notes $(x)"));
+    }
 }

@@ -321,7 +321,7 @@ function mountTerminal(
     void commands.writeTerminal(terminalId, data);
     useTerminalStore.getState().woken(terminalId);
   });
-  // An ancestor with display:none (the Remote view over the workspace) stops xterm painting, and
+  // An ancestor with display:none (a full view over the workspace) stops xterm painting, and
   // coming back at the same size fits nothing: repaint when the container gets a box again.
   let hadBox = true;
   const observer = new ResizeObserver(() => {

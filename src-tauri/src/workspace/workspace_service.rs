@@ -8,7 +8,7 @@ use crate::git::PorcelainWorktree;
 use crate::git::worktree_manager::{self, BranchDeletion, RepoRefs};
 use crate::persistence::AppDatabase;
 
-use super::empty_project::create_empty_project;
+use super::empty_project::{clone_project, create_empty_project};
 use super::folder_hierarchy::would_create_cycle;
 use super::linked_folders::{LinkedFolderError, ScanCache};
 use super::linked_projection::canonical_key;
@@ -122,7 +122,28 @@ impl WorkspaceService {
             .unwrap_or_else(PoisonError::into_inner);
         self.validate_project_destination(folder_id)?;
         let created = create_empty_project(Path::new(parent), name)?;
-        let repo = self.register_repo(&path_to_string(&created), folder_id)?;
+        self.register_created(&created, folder_id)
+    }
+
+    /// Clones a repository into `parent` and registers it.
+    pub fn clone_project(
+        &self,
+        parent: &str,
+        url: &str,
+        folder_id: Option<&str>,
+    ) -> Result<Repo, AppError> {
+        self.validate_project_destination(folder_id)?;
+        // Cloned outside the lock: the network can take minutes.
+        let created = clone_project(Path::new(parent), url)?;
+        let _sync = self
+            .linked_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.register_created(&created, folder_id)
+    }
+
+    fn register_created(&self, created: &Path, folder_id: Option<&str>) -> Result<Repo, AppError> {
+        let repo = self.register_repo(&path_to_string(created), folder_id)?;
         // A fresh scan can discover the just-created repo before registration.
         // The explicit destination still wins, unlike Add on an existing repo.
         if let Some(root_id) = &repo.linked_root_id

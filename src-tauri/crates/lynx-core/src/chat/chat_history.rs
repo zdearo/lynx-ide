@@ -161,6 +161,18 @@ impl ChatHistory {
         self.database.set_chat_archived(chat, archived)
     }
 
+    pub fn position(&self, chat: &str) -> Result<Option<(String, u64)>, DatabaseError> {
+        self.database.chat_position(chat)
+    }
+
+    pub fn set_position(&self, chat: &str, seq: u64, busy: bool) -> Result<(), DatabaseError> {
+        self.database.set_chat_position(chat, seq, busy)
+    }
+
+    pub fn busy_remote(&self) -> Result<Vec<(String, String, u64)>, DatabaseError> {
+        self.database.busy_remote_chats()
+    }
+
     pub fn delete(&self, chat: &str) -> Result<(), DatabaseError> {
         lock(&self.writing).remove(chat);
         self.database.delete_chat(chat)

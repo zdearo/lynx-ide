@@ -8,7 +8,9 @@ use lynx_core::bots::bot_folder::{BotFolder, BotsRoot};
 use lynx_core::bots::bot_move::{self, BotMoves, MoveError, MoveRequest, Moving};
 use lynx_core::private_file;
 use lynx_core::storage::Database;
+use serde::Serialize;
 use serde_json::Value;
+use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
@@ -16,7 +18,7 @@ use super::bot_chat::BotChat;
 use super::bot_processes::BotProcesses;
 use super::bot_thread;
 use super::bot_triggers::BotTriggers;
-use super::{channel, host_bots, thread_import};
+use super::{host_bots, thread_import};
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatSessions;
 use crate::error::{AppError, IpcError};
@@ -63,6 +65,7 @@ fn step(
         None => BotMoves {
             bots: &bots_dir(app),
             database: app.state::<Arc<ChatHistory>>().database(),
+            triggers: Some(app.state::<Arc<BotTriggers>>().inner()),
         }
         .handle(request)
         .map_err(|error: MoveError| error.to_string()),
@@ -103,19 +106,6 @@ fn prepare(app: &AppHandle, bot: &str) -> Result<()> {
             .any(|worker| worker.running);
     if busy {
         return Err(refused("The bot is busy. Stop it before moving it."));
-    }
-    if channel::list(&root.with_file_name("channels"))?
-        .iter()
-        .any(|channel| channel.members.iter().any(|member| member == bot))
-    {
-        return Err(refused(
-            "Remove the bot from its channels before moving it.",
-        ));
-    }
-    if app.state::<Arc<BotTriggers>>().has_enabled(bot)? {
-        return Err(refused(
-            "Turn the bot's triggers off before moving it: they do not travel.",
-        ));
     }
     for thread in bot_thread::ids(folder.dir()) {
         let Ok(dir) = bot_thread::dir(folder.dir(), &thread) else {
@@ -185,6 +175,28 @@ fn settle(app: &AppHandle, from: Option<&str>, to: Option<&str>, bot: &str) -> R
     Ok(())
 }
 
+/// Where the bot is now, and the triggers that machine could not make again.
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMoved {
+    pub id: String,
+    pub lost_triggers: Vec<String>,
+}
+
+fn moved(app: &AppHandle, place: Option<&str>, bot: &str) -> BotMoved {
+    let lost = step(app, place, MoveRequest::Lost { id: bot.to_owned() })
+        .and_then(|answer| serde_json::from_value(answer).map_err(|error| error.to_string()));
+    // The move is done; a machine that cannot say leaves only the log.
+    let lost_triggers = lost.unwrap_or_else(|error| {
+        log::warn!("could not read what did not move with {bot}: {error}");
+        Vec::new()
+    });
+    BotMoved {
+        id: shown(bot, place),
+        lost_triggers,
+    }
+}
+
 fn shown(bot: &str, place: Option<&str>) -> String {
     match place {
         Some(host) => format!("{bot}@{host}"),
@@ -194,7 +206,7 @@ fn shown(bot: &str, place: Option<&str>) -> String {
 
 /// Moves the bot to `target`, a host or this computer, and returns its id there. Naming the machine
 /// it is on gives up a move under way.
-fn move_bot(app: &AppHandle, id: &str, target: Option<&str>) -> Result<String> {
+fn move_bot(app: &AppHandle, id: &str, target: Option<&str>) -> Result<BotMoved> {
     let (bot, from) = match host_bots::split(id) {
         Some((bot, host)) => (bot, Some(host)),
         None => (id, None),
@@ -226,11 +238,14 @@ fn move_bot(app: &AppHandle, id: &str, target: Option<&str>) -> Result<String> {
         .map_err(failed)?;
         if finished {
             settle(app, from, old, bot)?;
-            return Ok(shown(bot, old));
+            return Ok(moved(app, old, bot));
         }
     }
     if from == target {
-        return Ok(id.to_owned());
+        return Ok(BotMoved {
+            id: id.to_owned(),
+            lost_triggers: Vec::new(),
+        });
     }
     if from.is_none() {
         prepare(app, bot)?;
@@ -243,7 +258,7 @@ fn move_bot(app: &AppHandle, id: &str, target: Option<&str>) -> Result<String> {
     )
     .map_err(failed)?;
     settle(app, from, target, bot)?;
-    Ok(shown(bot, target))
+    Ok(moved(app, target, bot))
 }
 
 #[tauri::command]
@@ -252,7 +267,7 @@ pub async fn bots_move(
     app: AppHandle,
     id: String,
     host: Option<String>,
-) -> std::result::Result<String, IpcError> {
+) -> std::result::Result<BotMoved, IpcError> {
     run_blocking(move || move_bot(&app, &id, host.as_deref())).await
 }
 

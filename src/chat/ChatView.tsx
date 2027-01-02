@@ -25,6 +25,7 @@ import {
   PaperPlaneRightIcon,
   PlusIcon,
   StopIcon,
+  PencilSimpleIcon,
 } from "@phosphor-icons/react";
 
 import { botDrafts } from "@/bots/bot-draft-store";
@@ -44,6 +45,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { machineCopy } from "@/ui-copy/machines";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 
 import { LynxMark } from "./LynxMark";
 import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
@@ -51,6 +54,7 @@ import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { RecentSessions } from "./RecentSessions";
 import { SessionPlace } from "./SessionPlace";
+import { MachineStrip } from "./MachineStrip";
 import { sameRow } from "./chat-window";
 import { useEarlierTurns } from "./use-earlier-turns";
 import { useNow } from "./use-now";
@@ -120,10 +124,10 @@ export function ChatView({
 
   // Both lists are asked for up front, so switching agents does not wait.
   useEffect(() => {
-    void useChatStore.getState().loadModels("opencode");
-    void useChatStore.getState().loadModels("claude");
-    void useChatStore.getState().loadModels("codex");
-  }, []);
+    void useChatStore.getState().loadModels("opencode", worktree);
+    void useChatStore.getState().loadModels("claude", worktree);
+    void useChatStore.getState().loadModels("codex", worktree);
+  }, [worktree]);
 
   return (
     <section
@@ -196,6 +200,9 @@ export function ChatView({
           </p>
         </div>
       </div>
+      {isSshWorktreeKey(worktree) && (
+        <MachineStrip key={worktree} worktree={worktree} />
+      )}
       {!bot && <WorkersRunning chat={chat} />}
       {/* A bot says it in one line, without the commands behind it. */}
       {!bot && <BackgroundRunning chat={chat} />}
@@ -524,10 +531,10 @@ const Composer = memo(function Composer({
     element.style.overflowY = parseFloat(after) > limit ? "auto" : "hidden";
   }, [text]);
   const agent = useChatStore((state) => state.agents[chat] ?? "opencode");
-  // A host bot's workers have no screen of their own: Stop stays while they run.
+  // On a host, Stop reaches the workers too, so it stays while they run.
   const hostWorking = useChatStore(
     (state) =>
-      chat.startsWith("bot:") &&
+      (chat.startsWith("bot:") || chat.startsWith("channel:")) &&
       chat.includes("@") &&
       !!state.transcripts[chat]?.background?.length,
   );
@@ -539,7 +546,9 @@ const Composer = memo(function Composer({
   );
   const queued = useChatStore((state) => state.queue[chat]);
   const waiting = queued?.filter((message) => !isPrivateNote(message.text));
+  const pending = useChatStore((state) => state.pending[chat]);
   const [images, setImages] = useState<PromptImage[]>([]);
+  const [attachFailed, setAttachFailed] = useState(false);
   const [at, setAt] = useState<ReturnType<typeof mentionAt>>(null);
   const [result, setResult] = useState<{ query: string; paths: string[] }>();
   const [marked, setMarked] = useState(0);
@@ -580,7 +589,12 @@ const Composer = memo(function Composer({
   const add = (more: PromptImage[]) =>
     setImages((own) => [...own, ...more].slice(0, MAX_IMAGES));
   const attach = async () => {
-    const picked = await unwrap(commands.chatPickAttachments(worktree));
+    setAttachFailed(false);
+    // A bot's conversation has no folder; its name tells where the files are to go.
+    const picked = await unwrap(
+      commands.chatPickAttachments(worktree || chat),
+    ).catch(() => null);
+    if (!picked) return setAttachFailed(true);
     add(picked.images);
     if (picked.files.length > 0) {
       const named = picked.files.map((path) => `@${path} `).join("");
@@ -620,6 +634,11 @@ const Composer = memo(function Composer({
               <span className="min-w-0 flex-1 truncate">
                 {message.text || copy.chat.imageTitle}
               </span>
+              {message.held && (
+                <span className="shrink-0 text-meta">
+                  {copy.chat.waitingMachine}
+                </span>
+              )}
               <TooltipIconButton
                 size="icon-xs"
                 label={copy.chat.unqueue(message.text.split("\n")[0]!)}
@@ -632,6 +651,52 @@ const Composer = memo(function Composer({
             </li>
           ))}
         </ul>
+      )}
+      {pending && pending.length > 0 && (
+        <ul
+          aria-label={machineCopy.pendingList}
+          className="grid grid-cols-1 gap-1 pb-1"
+        >
+          {pending.map((message, index) => {
+            const name = message.text.split("\n")[0] || copy.chat.imageTitle;
+            return (
+              <li
+                key={index}
+                className="flex h-7 items-center gap-2 rounded-md bg-muted/40 pr-1 pl-3 text-nested text-muted-foreground"
+              >
+                <span className="font-medium">{machineCopy.pending}</span>
+                <span className="min-w-0 flex-1 truncate">{name}</span>
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={machineCopy.editPending(name)}
+                  onClick={() => {
+                    // What is already being typed stays below it.
+                    setText((draft) =>
+                      draft ? `${message.text}\n${draft}` : message.text,
+                    );
+                    add(message.images);
+                    useChatStore.getState().unpend(chat, index);
+                    field.current?.focus();
+                  }}
+                >
+                  <PencilSimpleIcon />
+                </TooltipIconButton>
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={machineCopy.deletePending(name)}
+                  onClick={() => useChatStore.getState().unpend(chat, index)}
+                >
+                  <XIcon />
+                </TooltipIconButton>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {attachFailed && (
+        <p role="alert" className="px-3 text-meta text-destructive">
+          {copy.chat.attachFailed}
+        </p>
       )}
       {/* One box: the field draws nothing of its own, and the caret shows the focus. */}
       {open && (
@@ -790,7 +855,7 @@ const Composer = memo(function Composer({
                   ))}
                 </SelectContent>
               </Select>
-              <ModelPicker chat={chat} agent={agent} />
+              <ModelPicker chat={chat} agent={agent} worktree={worktree} />
             </>
           )}
           <span className="flex-1" />

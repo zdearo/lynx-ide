@@ -13,6 +13,7 @@ use tauri_specta::Event;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::service::{Orchestration, WorkerRow};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::RemoteState;
 use crate::team::team_events::TeamChanged;
 use crate::team::team_service::TeamService;
 use lynx_core::bots::avatar_library::{self, AvatarKind, SavedLook};
@@ -20,12 +21,13 @@ use lynx_core::bots::avatar_look;
 use lynx_core::bots::avatar_shape;
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::error::WorktreeError;
+use lynx_server::bot_rpc::{BotRequest, HostAsk, ManageRequest};
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration::{self, ConfigurationChange};
-use super::bot_conversation::{Author, ChatMessage};
+use super::bot_conversation::{self, Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{
     self, ApprovalMode, BotDetail, BotError, BotFace, BotProfile, BotSetup, BotSummary, BotsRoot,
@@ -49,6 +51,12 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_bots::HostBots;
+use super::host_bridge;
+use super::host_channels;
+use super::host_projects::HostGrants;
+use super::host_projects_app;
+use super::host_workers;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
@@ -88,7 +96,17 @@ pub async fn bots_activity(
             ConversationKey::Thread { bot, thread } => {
                 chat.activity(&bot, &thread, after, &reply_ids)?
             }
-            ConversationKey::Channel { id } => channels.activity(&id, after, &reply_ids)?,
+            // A host's channel has no trace to read from here.
+            ConversationKey::Channel { id } if host_channels::split(&id).is_some() => {
+                super::bot_activity::ActivitySnapshot {
+                    revision: 0,
+                    runs: Vec::new(),
+                    removed_replies: Vec::new(),
+                }
+            }
+            ConversationKey::Channel { id } => {
+                super::bot_activity::snapshot(&channels.folder(&id)?.0, after, &reply_ids)?
+            }
         })
     })
     .await
@@ -129,7 +147,12 @@ pub async fn bots_conversation_page(
                 chat.history_page(&bot, &thread, before, around, after, limit)?
             }
             ConversationKey::Channel { id } => {
-                channels.history_page(&id, before, around, after, limit)?
+                let dir = channels.folder(&id)?.0;
+                match (around, after) {
+                    (Some(anchor), _) => bot_conversation::page_around(&dir, anchor, limit)?,
+                    (None, Some(cursor)) => bot_conversation::page_after(&dir, cursor, limit)?,
+                    (None, None) => bot_conversation::page(&dir, before, limit)?,
+                }
             }
         })
     })
@@ -182,8 +205,17 @@ pub async fn bots_sync_hosts(app: AppHandle) -> Result<Vec<String>, IpcError> {
 /// Loads the current provider's own catalog without sending a chat message.
 #[tauri::command]
 #[specta::specta]
-pub async fn bots_models(provider: String) -> Result<BotModelCatalog, IpcError> {
-    run_blocking(move || Ok(model_catalog::read(&provider))).await
+pub async fn bots_models(
+    remote: State<'_, Arc<RemoteState>>,
+    provider: String,
+    host: Option<String>,
+) -> Result<BotModelCatalog, IpcError> {
+    // A host's bot picks among what that host's CLI offers.
+    let alias = match host {
+        Some(id) => Some(remote.host_alias(&id).map_err(AppError::TaskFailed)?),
+        None => None,
+    };
+    run_blocking(move || Ok(model_catalog::read(&provider, alias.as_deref()))).await
 }
 
 /// Reads the sidebar previews without opening or creating any threads.
@@ -409,9 +441,13 @@ pub async fn bots_update_profile(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_default_project(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Option<String>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::DefaultProject).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let folder = bot_folder::BotFolder::existing(&root.0, &id)?;
@@ -429,11 +465,18 @@ pub async fn bots_default_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_set_default_project(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
     id: String,
     project_id: Option<String>,
 ) -> Result<(), IpcError> {
+    let request = || ManageRequest::SetDefaultProject {
+        project: project_id.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, request).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     run_blocking(move || {
@@ -592,9 +635,13 @@ pub async fn bots_disallow_command(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_running_commands(
+    app: AppHandle,
     processes: State<'_, Arc<BotProcesses>>,
     id: String,
 ) -> Result<Vec<RunningCommand>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Commands).await {
+        return done;
+    }
     let processes = Arc::clone(processes.inner());
     run_blocking(move || Ok::<_, AppError>(processes.status(&id))).await
 }
@@ -603,10 +650,17 @@ pub async fn bots_running_commands(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_stop_command(
+    app: AppHandle,
     processes: State<'_, Arc<BotProcesses>>,
     id: String,
     session: String,
 ) -> Result<(), IpcError> {
+    let stop = || ManageRequest::CommandStop {
+        session: session.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, stop).await {
+        return done;
+    }
     let processes = Arc::clone(processes.inner());
     run_blocking(move || Ok::<_, AppError>(processes.stop(&id, &session)?)).await
 }
@@ -687,9 +741,13 @@ pub async fn bots_skill_add(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skills_inventory(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Skills).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -707,7 +765,9 @@ pub async fn bots_skill_preview(
 ) -> Result<bot_skills::BotSkillPreview, IpcError> {
     let root = Arc::clone(root.inner());
     run_blocking(move || {
-        bot_folder::folder_of(&root.0, &id)?;
+        if host_bots::split(&id).is_none() {
+            bot_folder::folder_of(&root.0, &id)?;
+        }
         let source = checked_skill_source(&root.0, Path::new(&path))?;
         Ok::<_, AppError>(bot_skills::preview(&source)?)
     })
@@ -717,10 +777,18 @@ pub async fn bots_skill_preview(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_inspect(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillInspect {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -732,12 +800,31 @@ pub async fn bots_skill_inspect(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_install_reviewed(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     path: String,
     name: String,
     digest: String,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if host_bots::split(&id).is_some() {
+        let (root, chosen) = (Arc::clone(root.inner()), path.clone());
+        let package = run_blocking(move || {
+            let source = checked_skill_source(&root.0, Path::new(&chosen))?;
+            Ok::<_, AppError>(bot_skills::pack(&source)?)
+        })
+        .await?;
+        if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillInstall {
+            package,
+            name,
+            digest,
+        })
+        .await
+        {
+            return done;
+        }
+        return Err(AppError::TaskFailed("the bot has no host".to_owned()).into());
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -751,11 +838,20 @@ pub async fn bots_skill_install_reviewed(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_set_enabled(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
     enabled: bool,
 ) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillSetEnabled {
+        name: name.clone(),
+        enabled,
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -780,10 +876,18 @@ fn checked_skill_source(root: &Path, chosen: &Path) -> Result<std::path::PathBuf
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_skill_remove(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotSkill>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::SkillRemove {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -805,11 +909,15 @@ fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_servers(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpServers).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -822,12 +930,20 @@ pub async fn bots_mcp_servers(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_review(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     config: String,
 ) -> Result<bot_mcp::BotMcpReview, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpReview {
+        config: config.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -839,6 +955,7 @@ pub async fn bots_mcp_review(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_add_reviewed(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
@@ -846,6 +963,14 @@ pub async fn bots_mcp_add_reviewed(
     digest: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpAdd {
+        config: config.clone(),
+        digest: digest.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -854,32 +979,28 @@ pub async fn bots_mcp_add_reviewed(
     .await
 }
 
-#[derive(serde::Serialize, specta::Type)]
-#[serde(rename_all = "camelCase", tag = "status")]
-pub enum BotMcpProbe {
-    Connected { tools: Vec<String> },
-    Failed { message: String },
-}
+pub use lynx_core::bots::mcp_client::BotMcpProbe;
 
 /// Tests a saved server by initialization and tool discovery, not by calling the tools.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_probe(
+    app: tauri::AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<BotMcpProbe, IpcError> {
     main_window(&window)?;
+    if let Some(done) =
+        host_bots::managed(&app, &id, || ManageRequest::McpProbe { name: name.clone() }).await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
-        let servers = bot_mcp::servers(&dir)?;
-        let server = servers.get(&name).ok_or(BotError::UnknownMcp)?;
-        Ok::<_, AppError>(match super::mcp_client::probe(&dir, server) {
-            Ok(tools) => BotMcpProbe::Connected { tools },
-            Err(message) => BotMcpProbe::Failed { message },
-        })
+        Ok::<_, AppError>(super::mcp_client::probe_saved(&dir, &name)?)
     })
     .await
 }
@@ -888,12 +1009,20 @@ pub async fn bots_mcp_probe(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_remove(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::McpRemove {
+        name: name.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -906,11 +1035,15 @@ pub async fn bots_mcp_remove(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_secrets(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<String>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Secrets).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -923,6 +1056,7 @@ pub async fn bots_secrets(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_secret_set(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
@@ -930,6 +1064,13 @@ pub async fn bots_secret_set(
     value: Option<String>,
 ) -> Result<Vec<String>, IpcError> {
     main_window(&window)?;
+    let set = || ManageRequest::SecretSet {
+        name: name.clone(),
+        value: value.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, set).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -953,12 +1094,16 @@ pub async fn channels_update_members(
     let chat = Arc::clone(chat.inner());
     let bots = Arc::clone(bots.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::update_members(&app, host, id, &members);
+        }
         let before = chat.folder(&id)?.1.members;
         let updated = chat.update_members(&id, members)?;
         // A member that left takes its session with it; if it comes back it is told everything.
         for gone in before.iter().filter(|bot| !updated.members.contains(bot)) {
             let session = SessionKey::of(gone, &channel_label(&id)).to_string();
             forget_in_core(&app, &bots, &session, Some(&session));
+            host_bridge::leave(&app, gone, &id);
         }
         Ok::<_, AppError>(updated)
     })
@@ -977,7 +1122,16 @@ pub async fn bots_delete(
     let handle = app.clone();
     if let Some((bot, host)) = host_bots::split(&id) {
         let (bot, host) = (bot.to_owned(), host.to_owned());
-        return run_blocking(move || host_bots::delete(&handle, &host, &bot)).await;
+        return run_blocking(move || {
+            host_bots::delete(&handle, &host, &bot)?;
+            let id = format!("{bot}@{host}");
+            let pairs = handle.state::<Arc<PrivateMessages>>().pairs_of(&[&id]);
+            forget_pairs(&handle, &chat, &id, &pairs);
+            // Its private conversations went with it.
+            host_bots::private_changed(&handle);
+            Ok::<_, AppError>(())
+        })
+        .await;
     }
     let team_changed = run_blocking(move || remove_local_bot(&handle, &chat, &id)).await?;
     if team_changed {
@@ -993,6 +1147,7 @@ fn forget_pairs(app: &AppHandle, chat: &BotChat, id: &str, pairs: &[String]) {
             continue;
         };
         let other = if a == id { b } else { a };
+        host_bridge::leave(app, &other, pair);
         if let Err(error) = app.state::<Arc<ChannelChat>>().delete(pair) {
             log::error!("could not remove a private conversation: {error}");
         }
@@ -1012,23 +1167,34 @@ fn forget_pairs(app: &AppHandle, chat: &BotChat, id: &str, pairs: &[String]) {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_private_stopped(
+    app: AppHandle,
     messages: State<'_, Arc<PrivateMessages>>,
 ) -> Result<Vec<String>, IpcError> {
     let messages = Arc::clone(messages.inner());
-    run_blocking(move || Ok::<_, AppError>(messages.stopped())).await
+    run_blocking(move || {
+        let mut stopped = messages.stopped();
+        stopped.extend(host_bots::private_stopped(&app));
+        Ok::<_, AppError>(stopped)
+    })
+    .await
 }
 
 /// What deleting a bot takes with it, for the confirmation. Changes nothing.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_delete_impact(
+    app: AppHandle,
     team: State<'_, Arc<TeamService>>,
     orchestration: State<'_, Arc<Orchestration>>,
     id: String,
 ) -> Result<DeleteImpact, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Impact).await {
+        return done;
+    }
     let team = Arc::clone(team.inner());
     let orchestration = Arc::clone(orchestration.inner());
-    run_blocking(move || delete_impact(&team, &orchestration, &id)).await
+    run_blocking(move || delete_impact(&team, &orchestration, &id).map_err(AppError::TaskFailed))
+        .await
 }
 
 /// The folder goes first, so a bot that is answering is refused before the team is touched. Once the folder is
@@ -1101,9 +1267,13 @@ pub fn announce_message(app: AppHandle) -> Announce {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_grants(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<Grant>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Grants).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::grants(&root.0, &id)?)).await
 }
@@ -1236,8 +1406,8 @@ pub async fn bots_approve_access(
 fn applied_by_the_app(change: &ConfigurationChange) -> bool {
     match change {
         ConfigurationChange::SetSetting { .. } => true,
-        ConfigurationChange::ForBot { change, .. } => {
-            matches!(**change, ConfigurationChange::DeleteBot {})
+        ConfigurationChange::ForBot { bot, change } => {
+            bot.contains('@') || matches!(**change, ConfigurationChange::DeleteBot {})
         }
         _ => false,
     }
@@ -1250,6 +1420,21 @@ fn apply_in_app(
     change: ConfigurationChange,
 ) -> Result<String, String> {
     match change {
+        ConfigurationChange::ForBot { bot, change } if bot.contains('@') => {
+            let (id, host) = host_bots::split(&bot).ok_or("bot sem máquina")?;
+            if matches!(*change, ConfigurationChange::DeleteBot {}) {
+                host_bots::delete(app, host, id).map_err(|error| error.to_string())?;
+                return Ok(format!("O bot {bot} foi apagado."));
+            }
+            let request = BotRequest::Manage {
+                id: id.to_owned(),
+                request: ManageRequest::Apply { change: *change },
+            };
+            let note: String =
+                host_bots::call(app, host, request).map_err(|error| error.to_string())?;
+            host_bots::refresh(app, host).map_err(|error| error.to_string())?;
+            Ok(note)
+        }
         ConfigurationChange::ForBot { bot, .. } => {
             let team_changed = remove_local_bot(app, chat, &bot).map_err(|e| e.to_string())?;
             if team_changed {
@@ -1447,14 +1632,153 @@ pub async fn bots_deny_access(
         if matches!(kind, RequestKind::Configuration | RequestKind::GithubReview) {
             let session = SessionKey::thread(&id, &thread);
             let note = if kind == RequestKind::GithubReview {
-                "The owner refused to post this review. Do not publish or ask again without a new request."
-            } else { bot_configuration::REFUSED };
+                REVIEW_REFUSED
+            } else {
+                bot_configuration::REFUSED
+            };
             chat.wake(&session, note);
             BotChat::kick(Arc::clone(&chat), session);
         }
         Ok::<_, AppError>(())
     })
     .await
+}
+
+const REVIEW_REFUSED: &str =
+    "The owner refused to post this review. Do not publish or ask again without a new request.";
+
+/// What a host's bot asked the person for and they have not decided.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_asks(app: AppHandle, id: String) -> Result<Vec<HostAsk>, IpcError> {
+    let local = app.state::<Arc<HostGrants>>().asks_of(&id);
+    let found = host_bots::managed::<Vec<HostAsk>>(&app, &id, || ManageRequest::Asks)
+        .await
+        .unwrap_or_else(|| Ok(Vec::new()));
+    // What was asked of this computer is answered with the host out of reach too.
+    let found = match found {
+        Err(_) if !local.is_empty() => Vec::new(),
+        found => found?,
+    };
+    // A review is shown as this computer prepared it; one prepared elsewhere is decided there.
+    let store = app.state::<Arc<HostBots>>();
+    let mut asks: Vec<HostAsk> = found
+        .into_iter()
+        .filter_map(|mut ask| {
+            // Only this computer says a request is about it.
+            ask.desktop = false;
+            if ask.github_review.is_some() {
+                ask.github_review = Some(Box::new(store.review(&id, &ask.id)?));
+            }
+            Some(ask)
+        })
+        .collect();
+    asks.extend(local);
+    Ok(asks)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_decide(
+    app: AppHandle,
+    catalog: State<'_, Arc<BotCatalog>>,
+    id: String,
+    ask: String,
+    approve: bool,
+) -> Result<(), IpcError> {
+    let grants = app.state::<Arc<HostGrants>>();
+    if let Some(found) = grants
+        .decide(&id, &ask, approve)
+        .map_err(AppError::TaskFailed)?
+    {
+        if approve && let Ok(key) = found.session.parse::<SessionKey>() {
+            let note = format!(
+                "A pessoa aprovou seu acesso a {} no computador dela. Retome a tarefa de onde parou.",
+                found.project_name
+            );
+            let (_, host) = host_bots::split(&id)
+                .ok_or_else(|| AppError::TaskFailed("Not a bot of a host.".to_owned()))?;
+            let bot = format!("{}@{host}", key.bot());
+            host_bridge::answer(&app, &SessionKey::of(&bot, &key.label()), &note);
+        }
+        host_projects_app::changed(&app);
+        return Ok(());
+    }
+    let store = Arc::clone(app.state::<Arc<HostBots>>().inner());
+    let review = store.take_review(&id, &ask).map_err(AppError::TaskFailed)?;
+    let note = match review {
+        Some(review) if approve => Some(match catalog.publish_direct(&id, review).await {
+            Ok(receipt) => format!("GitHub review posted: {}", receipt.url),
+            Err(error) => error,
+        }),
+        Some(_) => Some(REVIEW_REFUSED.to_owned()),
+        None => None,
+    };
+    let decide = || ManageRequest::Decide { ask, approve, note };
+    // The host answers with nothing.
+    host_bots::managed::<()>(&app, &id, decide)
+        .await
+        .unwrap_or(Ok(()))?;
+    // An approved proposal may have made or renamed a bot there.
+    if approve && let Some((_, host)) = host_bots::split(&id) {
+        let host = host.to_owned();
+        run_blocking(move || host_bots::refresh(&app, &host).map(drop)).await?;
+    }
+    Ok(())
+}
+
+/// Registers a host bot's worker folder as a checkout of this window, so its changes open here.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_worktree(
+    remote: State<'_, Arc<RemoteState>>,
+    id: String,
+    path: String,
+) -> Result<String, IpcError> {
+    let (_, host) = host_bots::split(&id).ok_or_else(|| AppError::TaskFailed(id.clone()))?;
+    let (remote, host) = (Arc::clone(remote.inner()), host.to_owned());
+    run_blocking(move || {
+        remote
+            .register_worktree(&host, path)
+            .map_err(AppError::TaskFailed)
+    })
+    .await
+}
+
+/// The projects of this computer a host's bot was let into.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_desktop_grants(app: AppHandle, id: String) -> Result<Vec<Grant>, IpcError> {
+    run_blocking(move || Ok::<_, AppError>(desktop_grants(&app, &id))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_revoke_desktop_access(
+    app: AppHandle,
+    id: String,
+    repo_id: String,
+) -> Result<Vec<Grant>, IpcError> {
+    run_blocking(move || {
+        host_projects_app::revoke(&app, &id, &repo_id).map_err(AppError::TaskFailed)?;
+        Ok::<_, AppError>(desktop_grants(&app, &id))
+    })
+    .await
+}
+
+fn desktop_grants(app: &AppHandle, id: &str) -> Vec<Grant> {
+    let repos = app.state::<Arc<dyn RegisteredRepos>>().repos();
+    app.state::<Arc<HostGrants>>()
+        .projects_of(id)
+        .into_iter()
+        .map(|project| Grant {
+            name: repos
+                .iter()
+                .find(|repo| repo.id == project)
+                .map_or_else(|| project.clone(), |repo| repo.name.clone()),
+            id: project,
+        })
+        .collect()
 }
 
 /// Takes back project access, including worker coordination. Returns the remaining projects.
@@ -1468,6 +1792,13 @@ pub async fn bots_revoke_access(
     id: String,
     repo_id: String,
 ) -> Result<Vec<Grant>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Revoke {
+        project: repo_id.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     let orchestration = Arc::clone(orchestration.inner());
     let repos = Arc::clone(repos.inner());
@@ -1516,6 +1847,7 @@ pub async fn bots_workers(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_work(
+    app: AppHandle,
     orchestration: State<'_, Arc<Orchestration>>,
     root: State<'_, Arc<BotsRoot>>,
     history: State<'_, Arc<crate::chat::chat_history::ChatHistory>>,
@@ -1526,6 +1858,15 @@ pub async fn bots_work(
     let orchestration = Arc::clone(orchestration.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
+        if let Some((bot, host)) = host_bots::split(&bot) {
+            let mut work = host_workers::work(&app, host, bot, origin.as_deref())?;
+            // What it delegated to this computer is kept here, under `<bot>@<host>`.
+            let named = format!("{bot}@{host}");
+            let mut local = orchestration.bot_work(&named, origin.as_deref())?;
+            lynx_core::orchestration::bot_work::with_launch(&mut local, history.database())?;
+            work.extend(local);
+            return Ok(work);
+        }
         bot_folder::BotFolder::existing(&root.0, &bot)?;
         if let Some(origin) = &origin
             && !origin
@@ -1535,12 +1876,7 @@ pub async fn bots_work(
             return Err(AppError::ChangeRefused("Unknown bot work origin"));
         }
         let mut work = orchestration.bot_work(&bot, origin.as_deref())?;
-        for item in &mut work {
-            if let Some((agent, model)) = history.database().chat_member_launch(&item.member_id)? {
-                item.agent = Some(agent);
-                item.model = model;
-            }
-        }
+        lynx_core::orchestration::bot_work::with_launch(&mut work, history.database())?;
         Ok(work)
     })
     .await
@@ -1676,21 +2012,34 @@ pub async fn bots_stop(
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_list(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
 ) -> Result<Vec<ChannelSummary>, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.list()?)).await
+    run_blocking(move || {
+        let mut channels = chat.list()?;
+        channels.extend(host_channels::summaries(&app));
+        Ok::<_, AppError>(channels)
+    })
+    .await
 }
 
 /// Makes a channel with its members.
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_create(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
     channel: NewChannel,
 ) -> Result<ChannelSummary, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.create(channel)?)).await
+    run_blocking(move || {
+        if let Some(made) = host_channels::create(&app, &channel)? {
+            return Ok(made);
+        }
+        Ok::<_, AppError>(chat.create(channel)?)
+    })
+    .await
 }
 
 /// Removes a channel with its conversation. Refused while the channel is answering.
@@ -1707,11 +2056,18 @@ pub async fn channels_delete(
     let bots = Arc::clone(bots.inner());
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::delete(&app, host, id);
+        }
         // A turn a member began by itself is an answer too.
         if app.state::<Arc<ChannelRuns>>().writing(&id) {
             return Err(BotError::ChannelBusy.into());
         }
+        let members = chat.folder(&id)?.1.members;
         chat.delete(&id)?;
+        for bot in &members {
+            host_bridge::leave(&app, bot, &id);
+        }
         // The members' sessions, including those of bots that had already left or been deleted.
         let suffix = format!(":{}", channel_label(&id));
         let sessions = history.database().chats_starting_with("bot:")?;
@@ -1735,13 +2091,19 @@ pub async fn channels_open_chat(
 ) -> Result<Vec<QueuedMessage>, IpcError> {
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        // A host's queue comes with its history and its events.
+        if host_channels::split(&id).is_some() {
+            return Ok(Vec::new());
+        }
         channel_turns::import(&app, &id)?;
         let mut queued = history.database().queued_chat_messages()?;
-        Ok::<_, AppError>(
-            queued
-                .remove(&channel_turns::conversation_of(&id))
-                .unwrap_or_default(),
-        )
+        let conversation = channel_turns::conversation_of(&id);
+        let mut waiting = queued.remove(&conversation).unwrap_or_default();
+        waiting.extend(
+            app.state::<Arc<host_bridge::HostBridge>>()
+                .waiting(&conversation),
+        );
+        Ok::<_, AppError>(waiting)
     })
     .await
 }
@@ -2050,7 +2412,9 @@ mod tests {
         fn output(&self, _session: &str) -> String {
             String::new()
         }
-        fn stop(&self, _session: &str) {}
+        fn stop(&self, _session: &str) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     /// The team as the app builds it: a bot joins only while its folder is under `bots`.

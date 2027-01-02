@@ -7,6 +7,13 @@ export type RemoteProjectRequest =
   | { kind: "import"; hostId: string; path: string; scopeId: string | null }
   | { kind: "clone"; hostId: string; url: string; scopeId: string | null }
   | {
+      kind: "create";
+      hostId: string;
+      parent: string;
+      name: string;
+      scopeId: string | null;
+    }
+  | {
       kind: "worktree";
       hostId: string;
       repoId: string;
@@ -110,6 +117,13 @@ function projectRequestKey(request: RemoteProjectRequest) {
       ]);
     case "clone":
       return JSON.stringify([request.kind, request.hostId, request.url]);
+    case "create":
+      return JSON.stringify([
+        request.kind,
+        request.hostId,
+        request.parent,
+        request.name,
+      ]);
     case "import":
       return JSON.stringify([request.kind, request.hostId, request.path]);
   }
@@ -117,7 +131,8 @@ function projectRequestKey(request: RemoteProjectRequest) {
 
 export function remoteTaskName(task: RemoteProjectTask) {
   const request = task.request;
-  if (request.kind === "worktree") return request.name;
+  if (request.kind === "worktree" || request.kind === "create")
+    return request.name;
   const input = request.kind === "clone" ? request.url : request.path;
   return (
     input

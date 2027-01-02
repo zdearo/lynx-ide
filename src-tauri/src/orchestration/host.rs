@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lynx_core::chat::ChatMode;
+use lynx_core::process::visible_text;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
@@ -25,6 +26,8 @@ use crate::bots::bot_execution_policy::{
 use crate::bots::bot_folder::{BotFolder, BotsRoot};
 use crate::bots::bots_commands::ensure_bot_worktree_team;
 use crate::bots::conversation_key::SessionKey;
+use crate::bots::host_projects::HostGrants;
+use crate::bots::{host_bots, host_bridge};
 use crate::browser::BrowserService;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
@@ -45,6 +48,7 @@ use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::reports::ReportSource;
 use super::service::Orchestration;
 use super::service::{ChatWorker, FirstPrompt, WorkerHost, quote_for_shell};
+use crate::chat::chat_commands;
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatAgent;
 use crate::chat::worker_runs::{self, WorkerRuns, WorkerSpec};
@@ -93,6 +97,42 @@ fn chat_agent(harness: HarnessId) -> Option<ChatAgent> {
     }
 }
 
+impl AppWorkers {
+    /// The main checkout of a project of this computer that a host's bot was let into.
+    fn host_bot_target(
+        &self,
+        caller: &str,
+        bot: &str,
+        target: Option<&ProjectTarget>,
+    ) -> Result<String, String> {
+        let project = &target.ok_or("Name the project.")?.project_id;
+        if !self.app.state::<Arc<HostGrants>>().granted(bot, project) {
+            return Err("The person did not let this bot into that project.".to_owned());
+        }
+        let repos = self.app.state::<Arc<dyn RegisteredRepos>>();
+        let trees = repos.project_worktrees(project)?;
+        let tree = target_worktree(&trees, None, Some("local"))?;
+        self.allow_start(caller, &tree.path)?;
+        let team = self.app.state::<Arc<TeamService>>();
+        let root = self.app.state::<Arc<BotsRoot>>();
+        ensure_bot_worktree_team(&root.0, &team, bot, &tree.path)
+            .map_err(|error| error.to_string())?;
+        Ok(tree.path.clone())
+    }
+}
+
+fn report_to_host(app: AppHandle, session: SessionKey) {
+    // Off the caller's thread, which may hold the team's turn.
+    std::thread::spawn(move || {
+        let source: Arc<dyn ReportSource> = app.state::<Arc<Orchestration>>().inner().clone();
+        if let Some(reports) = source.take(&session.to_string()) {
+            // Kept on disk before it counts as read.
+            host_bridge::answer(&app, &session, &reports.text);
+            source.sent(&reports);
+        }
+    });
+}
+
 /// A chat has no terminal to paste into: its reports join the queue of the conversation.
 fn hand_to_chat(app: AppHandle, session: String) {
     // Off the caller's thread, which may hold the team's turn.
@@ -124,6 +164,11 @@ impl WorkerHost for AppWorkers {
     fn notify(&self, session: &str) {
         // A bot first: it decides by itself whether the chat core's queue takes it.
         if let Ok(key) = session.parse::<SessionKey>() {
+            // A host's bot is on its machine: its reports cross the bridge, which keeps them.
+            if host_bots::split(key.bot()).is_some() {
+                report_to_host(self.app.clone(), key);
+                return;
+            }
             let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
             chat.wake_reports(&key);
             BotChat::kick(chat, key);
@@ -243,6 +288,9 @@ impl WorkerHost for AppWorkers {
                 Ok(None)
             };
         };
+        if host_bots::split(&bot).is_some() {
+            return self.host_bot_target(caller, &bot, target).map(Some);
+        }
         let root = self.app.state::<Arc<BotsRoot>>();
         let folder = BotFolder::existing(&root.0, &bot).map_err(|error| error.to_string())?;
         let settings = folder.settings().map_err(|error| error.to_string())?;
@@ -294,6 +342,15 @@ impl WorkerHost for AppWorkers {
         } else {
             workspace.repo_id_of_worktree(worktree)
         };
+        if host_bots::split(&bot).is_some() {
+            let grants = self.app.state::<Arc<HostGrants>>();
+            let local = !matches!(target, WorktreeTarget::Remote(..));
+            return if local && repo.is_some_and(|repo| grants.granted(&bot, &repo)) {
+                Ok(())
+            } else {
+                Err("The person did not let this bot into that project.".to_owned())
+            };
+        }
         let chat = self.app.state::<Arc<BotChat>>();
         // The project grant is shared by reading and delegation. Exact registered checkout
         // lookup above and the independent host/worktree execution policy still apply.
@@ -317,6 +374,10 @@ impl WorkerHost for AppWorkers {
         let Some(bot) = bot_of_session(caller) else {
             return Ok(false);
         };
+        // The grant of a host's bot is checked by `allow_start`; it has no execution mode here.
+        if host_bots::split(&bot).is_some() {
+            return Ok(false);
+        }
         // An autonomous bot has no grant to check.
         let autonomous = caller
             .parse::<SessionKey>()
@@ -417,6 +478,10 @@ impl WorkerHost for AppWorkers {
             let session = session.to_owned();
             std::thread::spawn(move || close_expired_session(&app, &session, true));
         }
+    }
+
+    fn member_left(&self, member: &str) {
+        chat_commands::close_member_on_host(&self.app, member);
     }
 
     fn forget_browser_session(&self, session: &str) {
@@ -534,27 +599,32 @@ impl WorkerHost for AppWorkers {
     }
 
     fn runs_chat_worker(&self, caller: &str, worktree: &str, harness: HarnessId) -> bool {
+        let history = self.app.try_state::<Arc<ChatHistory>>();
+        // The conversation of a host's bot is on its host; its worker here is a chat all the same.
+        if bot_of_session(caller).is_some_and(|bot| host_bots::split(&bot).is_some()) {
+            return history.is_some()
+                && chat_agent(harness).is_some()
+                && !WorktreeTarget::is_ssh_key(worktree);
+        }
         // A bot's conversation left in the history by another run does not count without the chat core.
         let bot_outside = caller
             .parse::<SessionKey>()
             .is_ok_and(|key| !self.app.state::<Arc<BotChat>>().in_core(&key));
         !bot_outside
             && chat_agent(harness).is_some()
-            && !WorktreeTarget::is_ssh_key(worktree)
-            && self
-                .app
-                .try_state::<Arc<ChatHistory>>()
-                .is_some_and(|history| history.contains(caller))
+            && history.is_some_and(|history| history.contains(caller))
     }
     fn last_used(&self, worktree: &str) -> Option<(HarnessId, Option<String>)> {
         let workspace = self.app.state::<WorkspaceService>();
-        let project = workspace.repo_id_of_worktree(worktree)?;
+        let remote = self.app.try_state::<Arc<RemoteState>>();
+        // The identity Projects shows, which covers SSH folders as much as local ones.
+        let project_of = |folder: &str| {
+            let remote = remote.as_ref().map(|state| state.inner().as_ref());
+            workspace.role_project_id(remote, folder).ok().flatten()
+        };
         let history = self.app.try_state::<Arc<ChatHistory>>()?;
         let picks = history.database().chat_picks().ok()?;
-        picks
-            .into_iter()
-            .filter(|(folder, ..)| workspace.repo_id_of_worktree(folder).as_ref() == Some(&project))
-            .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+        last_pick(picks, worktree, project_of)
     }
 
     fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
@@ -682,6 +752,25 @@ impl WorkerHost for AppWorkers {
     }
 }
 
+/// The agent and model of the newest conversation of `worktree`'s project. `picks` come newest first.
+fn last_pick(
+    picks: Vec<(String, String, Option<String>)>,
+    worktree: &str,
+    project_of: impl Fn(&str) -> Option<String>,
+) -> Option<(HarnessId, Option<String>)> {
+    let project = project_of(worktree)?;
+    let mut seen = HashMap::new();
+    picks
+        .into_iter()
+        .filter(|(folder, ..)| {
+            let found = seen
+                .entry(folder.clone())
+                .or_insert_with(|| project_of(folder));
+            found.as_ref() == Some(&project)
+        })
+        .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+}
+
 fn forget_browser_session(app: &AppHandle, session: &str) {
     if let Some(browser) = app.try_state::<Arc<BrowserService>>() {
         browser.forget_session(session);
@@ -740,44 +829,6 @@ fn close_one_task_workers(app: &AppHandle, sessions: BTreeSet<String>, exiting: 
     }
 }
 
-/// The text a screen shows, without the escape sequences that move the cursor or colour it.
-pub fn visible_text(data: &str) -> String {
-    let mut out = String::with_capacity(data.len());
-    let mut chars = data.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            if c == '\r' || c == '\n' || c == '\t' || !c.is_control() {
-                out.push(c);
-            }
-            continue;
-        }
-        match chars.next() {
-            // Control sequence: parameters, then one final byte between @ and ~.
-            Some('[') => {
-                for next in chars.by_ref() {
-                    if ('\u{40}'..='\u{7e}').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            // Operating system command: ends at BEL or at ESC \.
-            Some(']') => {
-                while let Some(next) = chars.next() {
-                    if next == '\u{7}' {
-                        break;
-                    }
-                    if next == '\u{1b}' {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 /// Characters of a prompt that must be on screen for it to count as drawn. A short start of it survives a screen that
 /// wraps or boxes the input, where the whole text would not match.
 const PROBE_CHARS: usize = 200;
@@ -830,15 +881,28 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{drawn_at_least, first_prompt_for, visible_text};
+    use super::{HarnessId, drawn_at_least, first_prompt_for, last_pick};
     use crate::git::test_repository::{TestRepository, commit_file_in};
     use lynx_core::git::land::land_branch;
 
     #[test]
-    fn escape_sequences_are_dropped_and_the_text_kept() {
-        assert_eq!(visible_text("\u{1b}[31mred\u{1b}[0m text"), "red text");
-        assert_eq!(visible_text("\u{1b}]0;title\u{7}line\r\n"), "line\r\n");
-        assert_eq!(visible_text("a\u{7}b"), "ab", "a bell is not text");
+    fn a_worker_takes_the_last_agent_of_its_project_in_an_ssh_folder_too() {
+        let pick = |folder: &str, agent: &str| (folder.to_owned(), agent.to_owned(), None);
+        let picks = vec![
+            pick("/other", "claude"),
+            pick("lynx-ssh://b", "codex"),
+            pick("lynx-ssh://a", "opencode"),
+        ];
+        // One project in two SSH folders, as Projects shows it.
+        let project_of = |folder: &str| {
+            Some(if folder.starts_with("lynx-ssh:") {
+                "site".to_owned()
+            } else {
+                folder.to_owned()
+            })
+        };
+        let last = last_pick(picks, "lynx-ssh://a", project_of);
+        assert_eq!(last, Some((HarnessId::Codex, None)));
     }
 
     #[test]

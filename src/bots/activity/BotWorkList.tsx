@@ -16,6 +16,9 @@ import {
 } from "@/bindings";
 import { groups, groupOf } from "@/bots/activity/activity-model";
 import { BotAvatar } from "@/bots/BotAvatar";
+import { isHostBot, selectedChannelOf, useBotsStore } from "@/bots/bots-store";
+import { useChatStore } from "@/chat/chat-store";
+import { WorkersBlock } from "@/chat/WorkersBlock";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { workerSituation } from "@/bots/bot-face";
 import { threadAge } from "@/bots/thread-age";
@@ -69,6 +72,11 @@ export function BotWorkList({
     () => workLocationIndex(repos, worktrees),
     [repos, worktrees],
   );
+  // A host's folders are no checkout of this window: its folder and machine say where.
+  const located = (path: string) =>
+    isHostBot(bot.id)
+      ? `${path.split("/").pop()} · ${bot.team ?? ""}`
+      : describeWorkLocation(locations.get(path));
   const rows = worktree
     ? source.rows.filter((item) => item.teamWorktree === worktree)
     : source.rows;
@@ -88,13 +96,11 @@ export function BotWorkList({
           bot={bot.id}
           origin={origin}
           unavailable={source.unavailable}
-          executionLocation={describeWorkLocation(
-            locations.get(item.executionWorktree),
-          )}
+          executionLocation={located(item.executionWorktree)}
           teamLocation={
             item.executionWorktree === item.teamWorktree
               ? null
-              : describeWorkLocation(locations.get(item.teamWorktree))
+              : located(item.teamWorktree)
           }
           onBack={() => setSelected(null)}
         />
@@ -140,9 +146,7 @@ export function BotWorkList({
                   <li key={row.id}>
                     <WorkRow
                       item={row}
-                      location={describeWorkLocation(
-                        locations.get(row.executionWorktree),
-                      )}
+                      location={located(row.executionWorktree)}
                       onOpen={() => setSelected(row.id)}
                     />
                   </li>
@@ -281,6 +285,22 @@ function StatusDot({ status }: { status: BotWorkStatus }) {
   );
 }
 
+/** A host's worker opens over the conversation on screen, there being no checkout here. */
+function openHostWorker(bot: string, item: BotWorkItem) {
+  if (!item.sessionId) return;
+  const channel = selectedChannelOf(useBotsStore.getState());
+  useChatStore
+    .getState()
+    .openWorker(
+      channel ? `channel:${channel.id}` : `bot:${bot}:`,
+      item.sessionId,
+    );
+  // Narrow, the area lies over the conversation.
+  const width = document.querySelector("[data-workspace-frame]")?.clientWidth;
+  if (width !== undefined && width <= 936)
+    useWorkAreaStore.getState().setOpen(false);
+}
+
 function BotWorkDetail({
   id,
   item,
@@ -314,6 +334,24 @@ function BotWorkDetail({
         current.status === "unknown"
       )
         throw new Error(text.unavailable);
+      // A host's worker folder becomes a checkout of this window to show what changed in it.
+      if (
+        changes &&
+        isHostBot(bot) &&
+        current.sessionId?.includes("@") !== false
+      ) {
+        const key = await unwrap(
+          commands.botsHostWorktree(bot, current.executionWorktree),
+        );
+        const store = useWorkspaceStore.getState();
+        await store.load();
+        useHomeBotsStore.getState().leave();
+        useNavigationStore.getState().showProjects(wide);
+        if (!wide) useNavigationStore.getState().setDrawerOpen(false);
+        store.selectWorktree(key);
+        useWorkAreaStore.getState().show(key, "changes");
+        return;
+      }
       // Navigation is read-only and follows an exact, current assignment, not a terminal title.
       const targetPath = changes
         ? current.executionWorktree
@@ -438,12 +476,18 @@ function BotWorkDetail({
           </div>
         </details>
       )}
+      {/* A host's worker has no checkout here: its card and its conversation show it. */}
+      {isHostBot(bot) && item.sessionId && (
+        <WorkersBlock sessions={[item.sessionId]} plain />
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="secondary"
           size="sm"
           disabled={blocked}
-          onClick={() => void open(false)}
+          onClick={() =>
+            isHostBot(bot) ? openHostWorker(bot, item) : void open(false)
+          }
         >
           <ArrowSquareOutIcon aria-hidden="true" />
           {text.openWorker}

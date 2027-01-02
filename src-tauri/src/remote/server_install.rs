@@ -18,8 +18,15 @@ pub(crate) enum InstallError {
     Unsupported(String),
 }
 
-pub(super) fn server_command(alias: &str, remote_command: &str) -> Result<Command, String> {
+pub(super) fn server_command(
+    alias: &str,
+    remote_command: &str,
+    compress: bool,
+) -> Result<Command, String> {
     let mut command = ssh::command(alias)?;
+    if compress {
+        command.args(["-o", "Compression=yes"]);
+    }
     command.args([
         "-T",
         "-o",
@@ -67,7 +74,7 @@ pub(super) fn install(
     resources: Option<&Path>,
 ) -> Result<String, InstallError> {
     let output = run_capped(
-        &mut server_command(alias, "uname -s -m").map_err(InstallError::Offline)?,
+        &mut server_command(alias, "uname -s -m", false).map_err(InstallError::Offline)?,
         Vec::new(),
         Duration::from_secs(12),
     )
@@ -103,7 +110,7 @@ pub(super) fn install(
                 ssh::shell_word(lynx_server::RELEASE),
             );
             let result = run_capped(
-                &mut server_command(alias, &remote).map_err(InstallError::Offline)?,
+                &mut server_command(alias, &remote, false).map_err(InstallError::Offline)?,
                 if mode == "upload" {
                     bytes.clone()
                 } else {

@@ -207,6 +207,12 @@ pub fn run() {
 
             app.manage(Arc::new(chat::worker_runs::WorkerRuns::default()));
             app.manage(Arc::new(chat::chat_queue::ChatQueue::default()));
+            let remote_records = app.handle().clone();
+            app.manage(Arc::new(chat::remote_chats::RemoteChats::new(Arc::new(
+                move |session: &str, record| {
+                    chat::chat_commands::relay_remote(&remote_records, session, record)
+                },
+            ))));
             let chat_events = app.handle().clone();
             app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
                 lynx_home(app.path().home_dir()?),
@@ -253,6 +259,15 @@ pub fn run() {
             app.manage(Arc::new(bots::host_bots::HostBots::new(
                 bots_dir.with_file_name("remote-bots.json"),
             )));
+            app.manage(Arc::new(bots::host_projects::HostGrants::new(
+                bots_dir.with_file_name("host-grants.json"),
+            )));
+            app.manage(Arc::new(bots::host_bridge::HostBridge::new(
+                bots_dir.with_file_name("host-bridge.json"),
+            )));
+            app.manage(Arc::new(bots::host_channels::HostChannels::new(
+                bots_dir.with_file_name("remote-channels.json"),
+            )));
             let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
                 bots_dir.with_file_name("bot-connections.json"),
             ));
@@ -292,11 +307,12 @@ pub fn run() {
             }));
             app.manage(bot_chat);
             let channels_dir = lynx_home(app.path().home_dir()?).join("channels");
-            let channel_chat = Arc::new(bots::channel_chat::ChannelChat::new(
-                bots_dir.clone(),
-                channels_dir,
-                claude_cli,
-            ));
+            let channel_chat = Arc::new(
+                bots::channel_chat::ChannelChat::new(bots_dir.clone(), channels_dir, claude_cli)
+                    .with_members(Arc::new(bots::host_bridge::AppMembers(
+                        app.handle().clone(),
+                    ))),
+            );
             // Jev picks who answers when the user turned it on and saved a key; both are read per message.
             let decider_config = Arc::clone(&config);
             channel_chat.attach_decider(Arc::new(bots::jev_decider::JevDecider::new(
@@ -335,6 +351,7 @@ pub fn run() {
             app.manage(Arc::new(chat::chat_history::ChatHistory::new(
                 persistence::Database::open(&database_file)?,
             )));
+            chat::chat_commands::resume_remote(app.handle());
             let browser_database = Arc::new(AppDatabase::open(&database_file)?);
             let browser_service = Arc::new(
                 browser::BrowserService::new(
@@ -344,6 +361,22 @@ pub fn run() {
                 )
                 .with_registry_database(browser_database)?,
             );
+            let (hosted_app, hosted_catalog) = (app.handle().clone(), Arc::clone(&bot_catalog));
+            browser_service.set_host_connectors(Box::new(move |host, tool| {
+                bots::bot_tools::host_connector(&hosted_app, &hosted_catalog, host, tool)
+            }));
+            browser_service.set_remote_engines(Arc::clone(
+                app.state::<Arc<remote::RemoteState>>().inner(),
+            ) as Arc<_>);
+            let hosts_browser = Arc::downgrade(&browser_service);
+            app.state::<Arc<remote::RemoteState>>()
+                .on_endpoint(Box::new(move |host, endpoint| {
+                    let Some(browser) = hosts_browser.upgrade() else {
+                        return;
+                    };
+                    // Fails only while the app is closing.
+                    let _ = browser.attach_host(host.id.clone(), host.alias.clone(), endpoint);
+                }));
             let browser_for_events = Arc::clone(&browser_service);
             app.manage(Arc::clone(&browser_service));
 
@@ -406,8 +439,11 @@ pub fn run() {
             // the service keeps a copy and the startup reconcile below reads the same bots folder.
             let team_database = Arc::new(AppDatabase::open(&database_file)?);
             let team_bots = bots_dir.clone();
-            let bot_exists =
-                move |bot_id: &str| bots::bot_folder::folder_of(&team_bots, bot_id).is_ok();
+            let host_grants = Arc::clone(&app.state::<Arc<bots::host_projects::HostGrants>>());
+            let bot_exists = move |bot_id: &str| {
+                bots::bot_folder::folder_of(&team_bots, bot_id).is_ok()
+                    || bots::host_projects_app::is_member(&host_grants, bot_id)
+            };
             let team = Arc::new(team::team_service::TeamService::new(
                 team_database.shared(),
                 Box::new(bot_exists.clone()),
@@ -429,7 +465,9 @@ pub fn run() {
             // really gone counts: an unreadable bot.json must not clear a bot's team. Best effort: a failure is
             // logged and the app still starts.
             // The check answers "does the bot still exist": the team keeps every bot whose folder is there.
-            let bot_folder_exists = |bot_id: &str| bots_dir.join(bot_id).is_dir();
+            // A host's bot has no folder here.
+            let bot_folder_exists =
+                |bot_id: &str| bot_id.contains('@') || bots_dir.join(bot_id).is_dir();
             match team.remove_missing_bots(bot_folder_exists) {
                 Ok(0) => {}
                 Ok(removed) => {
@@ -526,8 +564,13 @@ pub fn run() {
             }));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
+            let host_wake = app.handle().clone();
             bot_processes.on_ended(Arc::new(
                 move |session: &bots::conversation_key::SessionKey, note: &str| {
+                    if bots::host_bots::split(session.bot()).is_some() {
+                        bots::host_bridge::answer(&host_wake, session, note);
+                        return;
+                    }
                     waking.wake(session, note);
                     bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
                 },
@@ -549,6 +592,9 @@ pub fn run() {
                     bots_dir.clone(),
                 )
                 .with_catalog(bot_catalog)
+                .with_machines(Arc::new(bots::lynx_machines::AppMachines(
+                    app.handle().clone(),
+                )))
                 .on_changed(Box::new({
                     let screen = app.handle().clone();
                     move || {
@@ -561,6 +607,7 @@ pub fn run() {
                 }),
             );
             app.manage(Arc::clone(&bot_tools));
+            bots::host_bridge::watch(app.handle().clone());
             let chat_sessions = Arc::clone(&app.state::<Arc<chat::chat_sessions::ChatSessions>>());
             let team_screen = app.handle().clone();
             let chat_tools = Arc::new(chat::chat_tools::ChatTools::new(
@@ -574,30 +621,29 @@ pub fn run() {
                 }),
             ));
             chat_sessions.connect(chat_tools.clone());
+            let browser_tools = Arc::new(browser::AgentToolBridge::new(
+                app.handle().clone(),
+                Arc::clone(&browser_service),
+                Arc::clone(&config),
+                owners.clone(),
+            ));
+            browser_service.set_host_tools(browser_tools.clone(), owners.clone());
             hook_hub.set_tool_handler(Arc::new(
-                orchestration::router::ToolRouter::new(
-                    Arc::new(browser::AgentToolBridge::new(
-                        app.handle().clone(),
-                        browser_service,
-                        Arc::clone(&config),
+                orchestration::router::ToolRouter::new(browser_tools, orchestration)
+                    .with_emulator(Arc::new(emulator::EmulatorToolBridge::new(
+                        Arc::clone(&emulator_service),
                         owners.clone(),
-                    )),
-                    orchestration,
-                )
-                .with_emulator(Arc::new(emulator::EmulatorToolBridge::new(
-                    Arc::clone(&emulator_service),
-                    owners.clone(),
-                    Arc::clone(&team),
-                    app.handle().clone(),
-                )))
-                .with_bots(bot_tools)
-                .with_triggers(trigger_runtime.clone())
-                .with_joins(move |session| {
-                    // A bot is in its teams as a bot, never adopted as an agent.
-                    if bots::bot_bridge::bot_of_session(session).is_none() {
-                        chat_tools.join_team(&chat_sessions, session);
-                    }
-                }),
+                        Arc::clone(&team),
+                        app.handle().clone(),
+                    )))
+                    .with_bots(bot_tools)
+                    .with_triggers(trigger_runtime.clone())
+                    .with_joins(move |session| {
+                        // A bot is in its teams as a bot, never adopted as an agent.
+                        if bots::bot_bridge::bot_of_session(session).is_none() {
+                            chat_tools.join_team(&chat_sessions, session);
+                        }
+                    }),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());

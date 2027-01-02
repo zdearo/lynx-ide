@@ -53,6 +53,15 @@ pub fn remove(bots_dir: &Path, origin: &Origin) -> Result<(), PauseError> {
 /// The folder of an origin's thread. The bot and the thread must both exist as folders the bots keep, so an
 /// id can never reach another folder.
 pub fn thread_dir(bots_dir: &Path, origin: &Origin) -> Result<PathBuf, PauseError> {
+    // A host's bot has no folder here: what this computer keeps of its browser work sits apart.
+    if origin.bot.contains('@') {
+        let dir = bots_dir
+            .with_file_name("host-browser")
+            .join(&origin.bot)
+            .join(&origin.thread);
+        std::fs::create_dir_all(&dir).map_err(|_| PauseError::Io)?;
+        return Ok(dir);
+    }
     let bot_dir = folder_of(bots_dir, &origin.bot).map_err(|_| PauseError::UnknownBot)?;
     bot_thread::dir(&bot_dir, &origin.thread).map_err(|_| PauseError::UnknownThread)
 }

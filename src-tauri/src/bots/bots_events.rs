@@ -3,12 +3,20 @@ use specta::Type;
 use tauri_specta::Event;
 
 use super::bot_conversation::ChatMessage;
+use crate::persistence::ChatRecord;
 
 /// What happened to a host's conversation can no longer be replayed: the screen reads it again.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteChatReset {
     pub session: String,
+}
+
+/// The workers a host's conversation has, sent along when it is read.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteChatWorkers {
+    pub workers: Vec<ChatRecord>,
 }
 
 /// Bots or channels were made or changed without the screen asking: it lists them again.

@@ -67,10 +67,12 @@ try {
     await finds("button", "Forward port").click();
     await options(remotePort).waitFor();
   };
-  const select = (name) =>
-    finds("complementary", "Remote")
-      .getByRole("button", { name: new RegExp(`^${name}(?: |$)`) })
-      .click();
+  const select = async (name) => {
+    const row = page.getByRole("button", {
+      name: new RegExp(`^${name}(?: |$)`),
+    });
+    if ((await row.getAttribute("aria-expanded")) !== "true") await row.click();
+  };
   const setMode = (mode) =>
     page.evaluate((value) => {
       window.previewTest.mode = value;
@@ -89,7 +91,7 @@ try {
   };
 
   await page.goto(`${base}?mock=full`);
-  await finds("button", "Remote").waitFor();
+  await finds("button", "Settings").waitFor();
   await page.evaluate(() => {
     const tauri = window.__TAURI_INTERNALS__;
     const mock = tauri.invoke.bind(tauri);
@@ -216,8 +218,9 @@ try {
     };
   });
 
-  await finds("button", "Remote").click();
-  await finds("tab", "Previews").click();
+  await finds("button", "Settings").click();
+  await page.locator('[data-settings-section="machines"]').click();
+  await finds("button", "List").click();
   await clickPort(5173);
 
   const checkSplitBounds = async () => {
@@ -349,7 +352,7 @@ try {
   if (await hideHosts.isVisible()) await hideHosts.click();
   await page.setViewportSize({ width: 360, height: 700 });
   await checkSplitBounds();
-  const panel = finds("tabpanel", "Previews");
+  const panel = finds("region", "Previews");
   assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await capture("preview-split-narrow.png");
   await overflow().click();

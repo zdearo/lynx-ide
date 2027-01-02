@@ -1,5 +1,5 @@
 //! Memory filed on its own, as the desktop does: every few turns of a conversation, one question to
-//! the host's Claude Code, with no tools, reads what was said since the last time.
+//! the bot's engine, with no tools, reads what was said since the last time.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -11,11 +11,22 @@ use std::time::Duration;
 use lynx_core::bots::{
     bot_folder, bot_memory, bot_memory_capture, bot_topics, claude_launch, claude_models,
 };
+use lynx_core::changes::commit_message_draft::ask_agent_without_tools;
+use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::process::bounded_command::run_bounded;
 use lynx_core::storage::Database;
 
 const EVERY: u32 = 4;
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The engines asked through their own one-shot command.
+pub(super) fn other_engine(provider: &str) -> Option<CommitMessageAgent> {
+    match provider {
+        "chatgpt" => Some(CommitMessageAgent::Codex),
+        "opencode" => Some(CommitMessageAgent::Opencode),
+        _ => None,
+    }
+}
 
 pub(super) struct Capture {
     /// The desktop's setting, as its last message said it.
@@ -100,7 +111,8 @@ impl Capture {
     ) -> Option<usize> {
         let folder = bot_folder::BotFolder::existing(bots, bot).ok()?;
         let dir = folder.dir();
-        let name = folder.settings().ok()?.name;
+        let settings = folder.settings().ok()?;
+        let (name, provider, model) = (settings.name, settings.provider, settings.model);
         let said = database.chat_said(session).ok()?;
         let fresh = said.get(from.min(said.len())..)?;
         if !fresh.iter().any(|(kind, _)| kind == "user") {
@@ -118,35 +130,57 @@ impl Capture {
             &bot_topics::list(dir),
             &turns.join("\n"),
         );
-        let settings = claude_launch::cli_settings_json(
-            claude_launch::claude_md_excludes(dir, &self.home),
-            None,
-        );
-        let mut command = Command::new(claude_models::executable().ok()?);
-        command
-            .args([
-                "-p",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--no-session-persistence",
-            ])
-            .args(["--setting-sources", "project", "--settings"])
-            .arg(settings.to_string())
-            .arg("--system-prompt")
-            .arg(bot_memory_capture::INSTRUCTIONS)
-            .current_dir(dir)
-            .env_remove("CLAUDECODE");
-        if let Some(path) = &self.path {
-            command.env("PATH", path);
-        }
-        let output = run_bounded(&mut command, question.as_bytes(), TIMEOUT).ok()?;
-        if !output.status.success() {
-            return None;
-        }
+        let answer = match other_engine(&provider) {
+            Some(agent) => {
+                let prompt = format!("{}\n\n{question}", bot_memory_capture::INSTRUCTIONS);
+                ask_agent_without_tools(dir, agent, model.as_deref(), &prompt).ok()?
+            }
+            None => ask_claude(
+                &self.home,
+                self.path.as_deref(),
+                dir,
+                bot_memory_capture::INSTRUCTIONS,
+                &question,
+            )?,
+        };
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let notes = bot_memory_capture::parse(&String::from_utf8_lossy(&output.stdout));
+        let notes = bot_memory_capture::parse(&answer);
         bot_memory_capture::apply(dir, &notes, &today);
         Some(said.len())
     }
+}
+
+/// One question to Claude in `dir`, with no tools.
+pub(super) fn ask_claude(
+    home: &Path,
+    path: Option<&str>,
+    dir: &Path,
+    instructions: &str,
+    question: &str,
+) -> Option<String> {
+    let settings =
+        claude_launch::cli_settings_json(claude_launch::claude_md_excludes(dir, home), None);
+    let mut command = Command::new(claude_models::executable().ok()?);
+    command
+        .args([
+            "-p",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ])
+        .args(["--setting-sources", "project", "--settings"])
+        .arg(settings.to_string())
+        .arg("--system-prompt")
+        .arg(instructions)
+        .current_dir(dir)
+        .env_remove("CLAUDECODE");
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let output = run_bounded(&mut command, question.as_bytes(), TIMEOUT).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }

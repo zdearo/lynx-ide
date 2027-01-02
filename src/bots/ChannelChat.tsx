@@ -3,6 +3,7 @@ import { useCallback, useEffect } from "react";
 import type { BotSummary, ChannelSummary } from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { channelThread } from "@/bots/bot-chat-store";
+import { HostAsks } from "@/bots/HostAsks";
 import { useChatStore } from "@/chat/chat-store";
 import { ChatView } from "@/chat/ChatView";
 
@@ -48,6 +49,22 @@ export function ChannelChat({
       bot={{
         chat,
         name: `#${channel.name}`,
+        // What a host's member asked for, which only this card can decide.
+        extra: channel.members
+          .filter((member) => member.includes("@"))
+          .map((member) => (
+            <HostAsks
+              key={member}
+              bot={member}
+              chat={chat}
+              // A host knows a channel kept here as `desk.<id>`.
+              session={
+                channel.id.includes("@")
+                  ? `ch-${channel.id.split("@")[0]}`
+                  : `ch-desk.${channel.id}`
+              }
+            />
+          )),
         mark: (
           <span
             aria-hidden="true"

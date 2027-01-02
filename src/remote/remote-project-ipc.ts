@@ -25,12 +25,19 @@ export const useRemoteProjectState = createRemoteProjectState(
         return unwrapRemote(
           commands.remoteProjectClone(host, request.url, request.scopeId),
         );
+      case "create":
+        return unwrapRemote(
+          commands.remoteProjectCreate(
+            host,
+            request.parent,
+            request.name,
+            request.scopeId,
+          ),
+        );
     }
   },
   async (entry, request) => {
     if (!useRemoteStore.getState().recordCheckout(entry)) return false;
-    // Let the normal project/worktree listing refresh in place. Inserting a row
-    // does not select it and never replaces the canvas the user is working in.
     const workspaces = useWorkspaceStore.getState();
     if (request.kind === "worktree") {
       await workspaces.refreshWorktrees(request.repoId);
@@ -38,6 +45,8 @@ export const useRemoteProjectState = createRemoteProjectState(
       await workspaces.refreshStructure();
       await workspaces.refreshAll();
     }
+    // Like on this computer: what was just added or created is what is open.
+    useWorkspaceStore.getState().selectWorktree(`lynx-ssh://${entry.id}`);
     return true;
   },
 );

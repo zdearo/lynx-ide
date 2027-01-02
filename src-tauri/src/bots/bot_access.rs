@@ -22,6 +22,16 @@ pub trait RegisteredRepos: Send + Sync {
     fn repos(&self) -> Vec<RepoRef>;
     /// The main folder of a repository and the folder of each worktree. Empty for an unknown id.
     fn folders_of(&self, repo_id: &str) -> Vec<PathBuf>;
+    /// A PNG of one of the project's worktrees on SSH hosts; None when none of them has it.
+    fn remote_png(
+        &self,
+        _repo_id: &str,
+        _relative: &str,
+        _worktree: Option<&str>,
+    ) -> Option<Result<Vec<u8>, String>> {
+        None
+    }
+
     /// The live registered destinations of a project, not guesses from names or paths.
     fn project_worktrees(&self, _repo_id: &str) -> Result<Vec<WorktreeInfo>, String> {
         Ok(vec![])

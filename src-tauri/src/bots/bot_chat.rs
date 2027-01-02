@@ -191,18 +191,6 @@ impl Engine for ClaudeCli {
     }
 }
 
-/// Marks a bot, or a channel, as answering for as long as it is held.
-pub(super) struct Turn<'a> {
-    pub(super) busy: &'a Mutex<HashSet<String>>,
-    pub(super) id: String,
-}
-
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        lock(self.busy).remove(&self.id);
-    }
-}
-
 impl BotChat {
     pub fn new<E: Engine + 'static>(bots_dir: PathBuf, claude: Arc<E>) -> Self {
         Self {

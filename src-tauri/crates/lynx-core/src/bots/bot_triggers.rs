@@ -338,6 +338,16 @@ pub enum TriggerRequest {
     },
 }
 
+impl BotTriggerView {
+    pub fn configs(&self) -> impl Iterator<Item = &TriggerConfig> {
+        self.triggers.iter().map(|rule| &rule.config)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.triggers.iter().map(|rule| rule.id.as_str())
+    }
+}
+
 /// An execution that waits for the person, as the Inbox lists it.
 #[derive(Clone, Debug, Serialize, Type, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,6 +366,8 @@ pub struct ActiveRule {
     bot: String,
     owner: String,
     revision: String,
+    // Only the webhook receiver reads it, and that is Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     cfg: TriggerConfig,
 }
 
@@ -1358,20 +1370,6 @@ impl BotTriggers {
         Ok(())
     }
 
-    /// Whether any trigger of the bot is on.
-    pub fn has_enabled(&self, bot: &str) -> Result<bool> {
-        let Some(owner) = self.owner(bot, false)? else {
-            return Ok(false);
-        };
-        self.db()?
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM rules WHERE bot=?1 AND owner=?2 AND enabled=1)",
-                params![bot, owner],
-                |row| row.get(0),
-            )
-            .map_err(|_| STORE)
-    }
-
     /// Every bot's held executions, oldest first.
     pub fn held(&self) -> Result<Vec<HeldTrigger>> {
         let db = self.db()?;
@@ -1484,6 +1482,18 @@ impl BotTriggers {
 
     pub fn claim(&self) -> Result<Option<TriggerJob>> {
         self.claim_matching(None)
+    }
+
+    /// The rules with a run waiting, each with its bot.
+    pub fn queued_rules(&self) -> Result<Vec<(String, String)>> {
+        let db = self.db()?;
+        let mut stmt = db
+            .prepare("SELECT DISTINCT rule,bot FROM jobs WHERE status='queued'")
+            .map_err(|_| STORE)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|_| STORE)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|_| STORE)
     }
 
     #[cfg(unix)]

@@ -50,6 +50,8 @@ pub enum BrowserError {
     RegistryStorage(String),
     #[error("could not save browser history: {0}")]
     HistoryStorage(String),
+    #[error("{0}")]
+    Remote(String),
     #[error("the browser engine failed: {0}")]
     EngineFailed(String),
     #[error("could not open the browser window: {0}")]
@@ -63,5 +65,5 @@ pub enum BrowserError {
     #[error(transparent)]
     Link(#[from] LinkError),
     #[error(transparent)]
-    EngineInstall(#[from] super::engine_install_error::EngineInstallError),
+    EngineInstall(#[from] lynx_browser_protocol::engine::engine_install_error::EngineInstallError),
 }

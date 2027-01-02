@@ -1,5 +1,6 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react";
 
+import { WorktreeMachine } from "@/remote/MachineBadge";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -94,8 +95,9 @@ function Row({
         <span className="truncate text-ui">
           {item.title ?? copy.inbox.summary[item.kind]}
         </span>
-        <span className="truncate text-meta text-muted-foreground">
-          {item.place}
+        <span className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
+          <span className="truncate">{item.place}</span>
+          <WorktreeMachine path={item.worktree} />
         </span>
       </span>
     </button>

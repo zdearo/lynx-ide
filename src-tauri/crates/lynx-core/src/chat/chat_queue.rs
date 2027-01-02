@@ -34,6 +34,9 @@ pub struct QueuedMessage {
     pub id: u32,
     pub text: String,
     pub images: Vec<PromptImage>,
+    /// Waits on this computer for its machine to answer, not for the turn to end.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Default)]

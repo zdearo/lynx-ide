@@ -7,8 +7,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::chat_dispatch::ChatDispatch;
+use super::chat_dispatch::{ChatDispatch, WorkerOrder};
 use super::chat_history;
+use super::chat_queue::Outgoing;
 use super::chat_sessions::{ChatAgent, ChatChoice};
 use crate::agents::activity::AgentStatus;
 use crate::chat::{ChatEvent, ChatMode};
@@ -88,7 +89,8 @@ impl WorkerRuns {
         }
     }
 
-    fn open(&self, session: &str) {
+    /// Follows a worker again: one whose turn went on, elsewhere, while this process was closed.
+    pub fn open(&self, session: &str) {
         lock(&self.runs).insert(
             session.to_owned(),
             Run {
@@ -228,15 +230,31 @@ impl ChatDispatch {
         };
         let sessions = &self.sessions;
         sessions.brief(&session, spec.instructions);
-        if let Err(error) = sessions.send(
-            &session,
-            spec.worktree,
-            spec.agent,
-            choice,
-            resume.as_deref(),
-            spec.text.to_owned(),
-        ) {
-            let message = error.to_string();
+        let order = WorkerOrder::Start {
+            message: Outgoing {
+                worktree: spec.worktree.to_owned(),
+                agent: spec.agent,
+                choice: choice.clone(),
+                text: spec.text.to_owned(),
+                images: Vec::new(),
+                to: None,
+                origin: None,
+            },
+            instructions: spec.instructions,
+        };
+        let sent = self.host.elsewhere(&session, order).unwrap_or_else(|| {
+            sessions
+                .send(
+                    &session,
+                    spec.worktree,
+                    spec.agent,
+                    choice,
+                    resume.as_deref(),
+                    spec.text.to_owned(),
+                )
+                .map_err(|error| error.to_string())
+        });
+        if let Err(message) = sent {
             runs.drop_run(&session);
             queue.forget(&session);
             sessions.end(&session);
@@ -253,10 +271,13 @@ impl ChatDispatch {
 
     /// Types into a worker that is still there.
     pub fn send_to_worker(&self, session: &str, text: &str) -> Result<(), String> {
-        let sessions = &self.sessions;
-        sessions
-            .follow_up(session, text)
-            .map_err(|error| error.to_string())?;
+        let order = WorkerOrder::FollowUp(text);
+        self.host.elsewhere(session, order).unwrap_or_else(|| {
+            let sessions = &self.sessions;
+            sessions
+                .follow_up(session, text)
+                .map_err(|error| error.to_string())
+        })?;
         self.runs.resumed(session);
         Ok(())
     }
@@ -264,6 +285,9 @@ impl ChatDispatch {
     /// Ends a worker's process. Its transcript stays.
     pub fn stop_worker(&self, session: &str) {
         let cut = self.runs.drop_run(session);
+        if let Some(Err(error)) = self.host.elsewhere(session, WorkerOrder::End) {
+            log::warn!("could not end a worker on its host: {error}");
+        }
         self.sessions.end(session);
         // Cut in the middle of its turn: nothing else would tell the screen.
         if cut {
@@ -358,7 +382,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::chat::chat_dispatch::{ChatHost, PromptText};
+    use crate::chat::chat_history::ChatHistory;
+    use crate::chat::chat_queue::QueuedMessage;
+    use crate::chat::chat_sessions::ChatSessions;
+    use crate::storage::Database;
 
     #[test]
     fn the_last_words_of_the_turn_are_the_report() {
@@ -379,5 +411,88 @@ mod tests {
         assert!(verdict("FAILED: no access").0);
         // Closing a finished worker must not read as stopping it.
         assert!(!runs.drop_run("worker-a"));
+    }
+
+    #[derive(Default)]
+    struct Away {
+        orders: Mutex<Vec<String>>,
+        reports: Mutex<Vec<(bool, String)>>,
+    }
+
+    impl ChatHost for Away {
+        fn event(&self, _: &str, _: &ChatEvent) {}
+        fn queue(&self, _: &str, _: Vec<QueuedMessage>, _: Option<PromptText>) {}
+        fn divert(&self, _: &str, event: ChatEvent) -> Option<ChatEvent> {
+            Some(event)
+        }
+        fn take(&self, _: &str, message: Outgoing) -> Option<Outgoing> {
+            Some(message)
+        }
+        fn elsewhere(&self, _: &str, order: WorkerOrder) -> Option<Result<(), String>> {
+            lock(&self.orders).push(match order {
+                WorkerOrder::Start {
+                    message,
+                    instructions,
+                } => format!("start {} {instructions}", message.text),
+                WorkerOrder::FollowUp(text) => format!("follow {text}"),
+                WorkerOrder::End => "end".to_owned(),
+            });
+            Some(Ok(()))
+        }
+        fn worker_started(&self, _: WorkerStarted) {}
+        fn report(&self, _: &str, failed: bool, summary: &str) -> Result<(), String> {
+            lock(&self.reports).push((failed, summary.to_owned()));
+            Ok(())
+        }
+        fn worker_ended(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_worker_that_runs_elsewhere_is_driven_there_and_still_reports() {
+        let folder = tempfile::tempdir().expect("folder");
+        let database = Database::open(&folder.path().join("app.db")).expect("database");
+        let away = Arc::new(Away::default());
+        let chat = ChatDispatch {
+            history: Arc::new(ChatHistory::new(database)),
+            sessions: Arc::new(ChatSessions::new(folder.path().to_owned(), |_, _| {})),
+            queue: Arc::default(),
+            runs: Arc::default(),
+            host: away.clone(),
+        };
+        let session = chat
+            .start_worker(WorkerSpec {
+                parent: "bot:ada:main",
+                member: "m1",
+                role: "Counter",
+                worktree: "lynx-ssh://w",
+                agent: ChatAgent::Codex,
+                model: None,
+                effort: None,
+                text: "count",
+                instructions: "be brief",
+                restore: false,
+                mode: Some(ChatMode::All),
+            })
+            .expect("started");
+        chat.send_to_worker(&session, "faster").expect("sent");
+        chat.relay(&session, ChatEvent::Message { text: "3".into() });
+        chat.relay(
+            &session,
+            ChatEvent::TurnEnded {
+                stop_reason: "end_turn".into(),
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&away.orders).len() < 3 {
+            assert!(Instant::now() < deadline, "the worker was not ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            *lock(&away.orders),
+            ["start count be brief", "follow faster", "end"]
+        );
+        assert_eq!(*lock(&away.reports), [(false, "3".to_owned())]);
     }
 }

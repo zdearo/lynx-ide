@@ -143,9 +143,8 @@ export function BotWizard() {
                 value={host}
                 onValueChange={(next) => {
                   setHost(next);
-                  // A host runs its own Claude Code.
-                  if (next !== LOCAL && draft.provider !== "claude")
-                    change({ provider: "claude", model: "" });
+                  // Each machine offers its own models.
+                  change({ model: "" });
                 }}
               >
                 <SelectTrigger className="w-full">
@@ -180,7 +179,7 @@ export function BotWizard() {
             <EngineStep
               draft={draft}
               onChange={change}
-              onHost={host !== LOCAL}
+              host={host === LOCAL ? undefined : host}
             />
           )}
           {step === "instructions" && (
@@ -243,27 +242,20 @@ function NameStep({ draft, onChange }: StepProps) {
   );
 }
 
-function EngineStep({
-  draft,
-  onChange,
-  onHost,
-}: StepProps & { onHost: boolean }) {
+function EngineStep({ draft, onChange, host }: StepProps & { host?: string }) {
   const text = copy.bots.wizard;
   return (
     <div className="grid gap-4">
       <StepTitle title={text.engine.title} body={text.engine.body} />
-      {onHost ? (
-        <p className="text-meta text-muted-foreground">{text.engine.onHost}</p>
-      ) : (
-        <EnginePicker
-          value={draft.provider}
-          onChange={(provider) => {
-            if (provider !== draft.provider) onChange({ provider, model: "" });
-          }}
-        />
-      )}
+      <EnginePicker
+        value={draft.provider}
+        onChange={(provider) => {
+          if (provider !== draft.provider) onChange({ provider, model: "" });
+        }}
+      />
       <BotModelPicker
         provider={draft.provider}
+        host={host}
         value={draft.model}
         onChange={(model) => onChange({ model })}
       />

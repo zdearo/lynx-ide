@@ -28,9 +28,7 @@ const DRAFT_FILE: &str = "draft.json";
 const COMMENTS_FILE: &str = "comments.json";
 const ORIGIN_FILE: &str = "origin.json";
 const VERSION_SUFFIX: &str = ".md";
-const MAX_NAME: usize = 40;
-/// The longest artifact, in bytes.
-pub const MAX_TEXT: usize = 200_000;
+pub use lynx_core::bots::bot_home::MAX_REPORT_BYTES as MAX_TEXT;
 /// The longest comment, in characters.
 pub const MAX_COMMENT: usize = 2000;
 /// The most comments one artifact keeps.
@@ -310,13 +308,7 @@ fn dir(bot_dir: &Path, artifact: &str) -> Result<PathBuf, ArtifactError> {
     Ok(bot_dir.join(ARTIFACTS_DIR).join(artifact))
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
+use lynx_core::bots::bot_home::valid_report_name as valid_name;
 
 fn check_text(text: &str) -> Result<(), ArtifactError> {
     if text.len() > MAX_TEXT {

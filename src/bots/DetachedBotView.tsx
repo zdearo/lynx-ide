@@ -11,7 +11,7 @@ import { botThread } from "@/bots/bot-chat-store";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { BotWorkArea, BotWorkHeader } from "@/bots/BotWorkArea";
 import { botPlacement } from "@/bots/bot-window-scope";
-import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
+import { shownThreadOf, isHostBot, useBotsStore } from "@/bots/bots-store";
 import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { PrivateChat } from "@/bots/PrivateChat";
 import { usePrivateChat } from "@/bots/use-private-chat";
@@ -68,7 +68,7 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
   const thread = threadId ? botThread(bot.id, threadId) : "";
   const privatePair = usePrivateChat(thread);
   const decisions = useThreadDecisions(thread);
-  const mcp = useMcpApprovals(threadId ? bot.id : null, {
+  const mcp = useMcpApprovals(threadId && !isHostBot(bot.id) ? bot.id : null, {
     kind: "thread",
     id: threadId ?? "",
   });

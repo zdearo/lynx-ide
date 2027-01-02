@@ -1,13 +1,12 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import {
+  DownloadSimpleIcon,
   FolderOpenIcon,
   FolderPlusIcon,
-  PlugsConnectedIcon,
 } from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
-import { SegmentedControl } from "@/components/SegmentedControl";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,15 +22,16 @@ import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
-import { RemoteHostPicker } from "@/remote/RemoteHostPicker";
+import { AddMachineDialog } from "@/remote/AddMachineDialog";
+import { HostFolderBrowser } from "@/remote/HostFolderBrowser";
+import { LOCAL_DESTINATION, RemoteHostPicker } from "@/remote/RemoteHostPicker";
+import type { Host } from "@/remote/remote-contract";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
-import { remoteCopy } from "@/ui-copy/remote";
-import { remoteProjectCopy as remote } from "@/ui-copy/remote-project";
 import { openRepositoryFromPicker } from "@/workspace/projects/open-repository";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-/** Adds a project: a repository already on disk, or a new empty one. */
+/** Adds a project, on this computer or on a machine, the same way. */
 export function AddProjectDialog() {
   const isOpen = useDialogStore((state) => state.addProjectOpen);
   const target = useDialogStore((state) => state.addProjectDestination);
@@ -50,7 +50,9 @@ export function AddProjectDialog() {
   );
 }
 
-/** The chooser first; "Create new project" swaps in the form. Remounts on each open. */
+type Action = "open" | "clone" | "create";
+
+/** The chooser first, then the form of what was picked. Remounts on each open. */
 function AddProjectSteps({
   onClose,
   destination,
@@ -58,15 +60,21 @@ function AddProjectSteps({
   onClose: () => void;
   destination: string | null;
 }) {
-  const [mode, setMode] = useState<"choose" | "create" | "import" | "clone">(
-    "choose",
+  const [action, setAction] = useState<Action>();
+  const [machine, setMachine] = useState(LOCAL_DESTINATION);
+  const hosts = useRemoteStore((state) => state.hosts);
+  const hostsRead = useRemoteStore(
+    (state) => state.hostList?.phase === "ready",
   );
+  const host = hosts.find((entry) => entry.id === machine);
+  // A machine takes a workspace, not a group.
   const activeScope = useWorkspaceStore((state) => state.activeWorkspaceId);
   const folder = useWorkspaceStore((state) =>
-    state.folders.find(({ id }) => id === destination),
+    state.folders.find(({ id }) => id === (host ? activeScope : destination)),
   );
   const destinationName = folder?.name ?? copy.workspaces.unassigned;
   const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
+  const machineId = useId();
   // Groups are one level deep: only a workspace can take one.
   const newGroup =
     folder && folder.parentId === null
@@ -76,86 +84,83 @@ function AddProjectSteps({
         }
       : undefined;
 
+  useEffect(() => {
+    void useRemoteStore.getState().load();
+  }, []);
+
+  function choose(next: Action) {
+    // This computer has its own folder picker.
+    if (next === "open" && !host) {
+      onClose();
+      void openRepositoryFromPicker(destination);
+      return;
+    }
+    setAction(next);
+  }
+
   return (
     <DialogContent className="sm:max-w-md">
-      {mode === "create" ? (
-        <CreateProjectForm
+      {action ? (
+        <ProjectForm
+          action={action}
+          host={host}
           destination={destination}
-          destinationName={destinationName}
-          onBack={() => setMode("choose")}
-          onDone={onClose}
-        />
-      ) : mode === "import" || mode === "clone" ? (
-        <RemoteProjectForm
-          mode={mode}
-          onModeChange={setMode}
           scopeId={activeScope}
-          onBack={() => setMode("choose")}
+          destinationName={destinationName}
+          onBack={() => setAction(undefined)}
           onDone={onClose}
         />
       ) : (
-        <ProjectChooser
-          destinationName={destinationName}
-          onBrowse={() => {
-            onClose();
-            void openRepositoryFromPicker(destination);
-          }}
-          onCreate={() => setMode("create")}
-          onRemote={() => setMode("import")}
-          onNewGroup={newGroup}
-        />
+        <>
+          <DialogHeader>
+            <DialogTitle>{copy.addProject.title}</DialogTitle>
+            <DialogDescription>
+              {copy.workspaces.addLocation(destinationName)}
+            </DialogDescription>
+          </DialogHeader>
+          {hosts.length > 0 && (
+            <div className="grid gap-1.5">
+              <Label htmlFor={machineId}>{copy.addProject.machine}</Label>
+              <RemoteHostPicker
+                id={machineId}
+                hosts={hosts}
+                value={machine}
+                onChange={setMachine}
+                allowLocal
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-2">
+            <ProjectOption
+              icon={FolderOpenIcon}
+              title={copy.addProject.open}
+              description={copy.addProject.openDescription}
+              onSelect={() => choose("open")}
+            />
+            <ProjectOption
+              icon={DownloadSimpleIcon}
+              title={copy.addProject.clone}
+              description={copy.addProject.cloneDescription}
+              onSelect={() => choose("clone")}
+            />
+            <ProjectOption
+              icon={FolderPlusIcon}
+              title={copy.addProject.create}
+              description={copy.addProject.createDescription}
+              onSelect={() => choose("create")}
+            />
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 empty:hidden">
+            {hostsRead && hosts.length === 0 && <AddMachineDialog />}
+            {newGroup && (
+              <Button variant="ghost" className="ml-auto" onClick={newGroup}>
+                {copy.folders.newFolder}
+              </Button>
+            )}
+          </div>
+        </>
       )}
     </DialogContent>
-  );
-}
-
-function ProjectChooser({
-  onBrowse,
-  onCreate,
-  onRemote,
-  onNewGroup,
-  destinationName,
-}: {
-  destinationName: string;
-  onBrowse: () => void;
-  onCreate: () => void;
-  onRemote: () => void;
-  onNewGroup?: () => void;
-}) {
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{copy.addProject.title}</DialogTitle>
-        <DialogDescription>
-          {copy.workspaces.addLocation(destinationName)}
-        </DialogDescription>
-      </DialogHeader>
-      <div className="grid grid-cols-2 gap-2">
-        <ProjectOption
-          icon={FolderOpenIcon}
-          title={copy.addProject.browse}
-          description={copy.addProject.browseDescription}
-          onSelect={onBrowse}
-        />
-        <ProjectOption
-          icon={FolderPlusIcon}
-          title={copy.addProject.create}
-          description={copy.addProject.createDescription}
-          onSelect={onCreate}
-        />
-      </div>
-      <div className="flex flex-wrap justify-between gap-2">
-        <Button variant="ghost" onClick={onRemote}>
-          <PlugsConnectedIcon aria-hidden />
-          {copy.addProject.remote}
-        </Button>
-        {onNewGroup && (
-          <Button variant="ghost" onClick={onNewGroup}>
-            {copy.folders.newFolder}
-          </Button>
-        )}
-      </div>
-    </>
   );
 }
 
@@ -185,23 +190,37 @@ function ProjectOption({
   );
 }
 
-function CreateProjectForm({
+/** One form for the three actions; only how a folder is chosen depends on the machine. */
+function ProjectForm({
+  action,
+  host,
+  destination,
+  scopeId,
+  destinationName,
   onBack,
   onDone,
-  destination,
-  destinationName,
 }: {
+  action: Action;
+  host: Host | undefined;
   destination: string | null;
+  scopeId: string | null;
   destinationName: string;
   onBack: () => void;
   onDone: () => void;
 }) {
-  const createProject = useWorkspaceStore((state) => state.createProject);
+  const id = useId();
   const [name, setName] = useState("");
-  const [location, setLocation] = useState<string | null>(null);
+  const [url, setUrl] = useState("");
+  const [location, setLocation] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const canSubmit = name.trim().length > 0 && location !== null && !busy;
+  // A machine keeps its clones in a folder of Lynx: there is nothing to choose.
+  const needsLocation = !(host && action === "clone");
+  const canSubmit =
+    !busy &&
+    (action !== "create" || name.trim().length > 0) &&
+    (action !== "clone" || url.trim().length > 0) &&
+    (!needsLocation || location !== undefined);
 
   async function chooseLocation() {
     try {
@@ -214,11 +233,32 @@ function CreateProjectForm({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSubmit || location === null) return;
+    if (!canSubmit) return;
+    if (host) {
+      const hostId = host.id;
+      useRemoteProjectState.getState().start(
+        action === "clone"
+          ? { kind: "clone", hostId, url: url.trim(), scopeId }
+          : action === "open"
+            ? { kind: "import", hostId, path: location!, scopeId }
+            : {
+                kind: "create",
+                hostId,
+                parent: location!,
+                name: name.trim(),
+                scopeId,
+              },
+      );
+      onDone();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await createProject(location, name, destination);
+      const workspaces = useWorkspaceStore.getState();
+      if (action === "clone")
+        await workspaces.cloneProject(location!, url.trim(), destination);
+      else await workspaces.createProject(location!, name, destination);
       onDone();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -228,58 +268,91 @@ function CreateProjectForm({
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="grid min-w-0 gap-4">
       <DialogHeader>
-        <DialogTitle>{copy.addProject.create}</DialogTitle>
-        <DialogDescription>{copy.addProject.createSummary}</DialogDescription>
-        <p className="text-meta text-muted-foreground">
-          {copy.workspaces.addLocation(destinationName)}
-        </p>
+        <DialogTitle>{copy.addProject[action]}</DialogTitle>
+        <DialogDescription>
+          {[copy.workspaces.addLocation(destinationName), host?.label]
+            .filter(Boolean)
+            .join(" · ")}
+        </DialogDescription>
       </DialogHeader>
 
-      <div className="grid gap-1.5">
-        <Label htmlFor="project-name">{copy.addProject.nameLabel}</Label>
-        <Input
-          id="project-name"
-          value={name}
-          autoComplete="off"
-          placeholder={copy.addProject.namePlaceholder}
-          aria-invalid={error !== null}
-          onChange={(event) => {
-            setName(event.target.value);
-            setError(null);
-          }}
-        />
-      </div>
-
-      <div className="grid gap-1.5">
-        <Label>{copy.addProject.locationLabel}</Label>
-        <div className="flex items-center gap-3">
-          <p
-            id="project-location"
-            className={cn(
-              "min-w-0 flex-1 text-ui break-all",
-              location ? "text-foreground" : "text-muted-foreground",
-            )}
-          >
-            {location ?? copy.addProject.noLocation}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            aria-describedby="project-location"
-            onClick={() => void chooseLocation()}
-          >
-            {copy.addProject.chooseLocation}
-          </Button>
+      {action === "clone" && (
+        <div className="grid gap-1.5">
+          <Label htmlFor={`${id}-url`}>{copy.addProject.urlLabel}</Label>
+          <Input
+            id={`${id}-url`}
+            value={url}
+            autoFocus
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={copy.addProject.urlPlaceholder}
+            onChange={(event) => {
+              setUrl(event.target.value);
+              setError(null);
+            }}
+          />
+          {host && (
+            <p className="text-meta text-muted-foreground">
+              {copy.addProject.managedClone}
+            </p>
+          )}
         </div>
-        <p className="text-meta text-muted-foreground">
-          {copy.addProject.locationHint}
-        </p>
-      </div>
+      )}
+      {action === "create" && (
+        <div className="grid gap-1.5">
+          <Label htmlFor={`${id}-name`}>{copy.addProject.nameLabel}</Label>
+          <Input
+            id={`${id}-name`}
+            value={name}
+            autoFocus
+            autoComplete="off"
+            placeholder={copy.addProject.namePlaceholder}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      )}
+
+      {needsLocation && (
+        <div className="grid min-w-0 gap-1.5">
+          <Label>{copy.addProject.locationLabel}</Label>
+          {host ? (
+            <HostFolderBrowser
+              alias={host.alias}
+              pick={action === "open" ? "repository" : "parent"}
+              value={location}
+              onChange={setLocation}
+            />
+          ) : (
+            <div className="flex items-center gap-3">
+              <p
+                id={`${id}-location`}
+                className={cn(
+                  "min-w-0 flex-1 text-ui break-all",
+                  location ? "text-foreground" : "text-muted-foreground",
+                )}
+              >
+                {location ?? copy.addProject.noLocation}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                aria-describedby={`${id}-location`}
+                onClick={() => void chooseLocation()}
+              >
+                {copy.addProject.chooseLocation}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
-        <p role="alert" className="text-meta text-destructive">
+        <p role="alert" className="text-meta break-words text-destructive">
           {error}
         </p>
       )}
@@ -289,123 +362,13 @@ function CreateProjectForm({
           {copy.addProject.back}
         </Button>
         <Button type="submit" disabled={!canSubmit}>
-          {copy.addProject.submit}
-        </Button>
-      </DialogFooter>
-    </form>
-  );
-}
-
-function RemoteProjectForm({
-  mode,
-  onModeChange,
-  scopeId,
-  onBack,
-  onDone,
-}: {
-  mode: "import" | "clone";
-  onModeChange: (mode: "import" | "clone") => void;
-  scopeId: string | null;
-  onBack: () => void;
-  onDone: () => void;
-}) {
-  const id = useId();
-  const hosts = useRemoteStore((s) => s.hosts);
-  const ready = useRemoteStore((s) => s.hostList?.phase === "ready");
-  const loadError = useRemoteStore((s) =>
-    s.hostList?.phase === "error" ? s.hostList.error : undefined,
-  );
-  const [hostId, setHost] = useState("");
-  const [input, setInput] = useState("");
-  const target = hostId || hosts[0]?.id || "";
-  const available = hosts.some((host) => host.id === target);
-  const submit = mode === "import" ? remote.import : remote.clone;
-  useEffect(() => {
-    void useRemoteStore.getState().load();
-  }, []);
-
-  return (
-    <form
-      className="grid gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!input.trim() || !available) return;
-        useRemoteProjectState
-          .getState()
-          .start(
-            mode === "import"
-              ? { kind: "import", hostId: target, path: input.trim(), scopeId }
-              : { kind: "clone", hostId: target, url: input.trim(), scopeId },
-          );
-        onDone();
-      }}
-    >
-      <DialogHeader>
-        <DialogTitle>{submit}</DialogTitle>
-        <DialogDescription>
-          {mode === "import" ? remote.importHint : remote.cloneHint}
-        </DialogDescription>
-      </DialogHeader>
-      <SegmentedControl
-        label={copy.addProject.remote}
-        options={[
-          { value: "import", label: copy.addProject.remoteExisting },
-          { value: "clone", label: copy.addProject.remoteClone },
-        ]}
-        value={mode}
-        onChange={onModeChange}
-      />
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-host`}>{remote.remoteHost}</Label>
-        <RemoteHostPicker
-          id={`${id}-host`}
-          hosts={hosts}
-          value={target}
-          onChange={setHost}
-        />
-        {ready && hosts.length === 0 && (
-          <p className="text-meta text-muted-foreground">{remote.noHosts}</p>
-        )}
-        {loadError && (
-          <div className="flex flex-wrap items-center gap-2">
-            <p role="alert" className="text-meta text-destructive">
-              {loadError}
-            </p>
-            <Button
-              size="xs"
-              variant="outline"
-              type="button"
-              onClick={() => void useRemoteStore.getState().load()}
-            >
-              {remoteCopy.retry}
-            </Button>
-          </div>
-        )}
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-input`}>
-          {mode === "import" ? remoteCopy.path : remote.repositoryUrl}
-        </Label>
-        <Input
-          id={`${id}-input`}
-          value={input}
-          required
-          autoCapitalize="none"
-          spellCheck={false}
-          onChange={(event) => setInput(event.target.value)}
-          placeholder={
-            mode === "import"
-              ? remoteCopy.pathPlaceholder
-              : remote.urlPlaceholder
-          }
-        />
-      </div>
-      <DialogFooter>
-        <Button type="button" variant="ghost" onClick={onBack}>
-          {remote.back}
-        </Button>
-        <Button type="submit" disabled={!available || !input.trim()}>
-          {submit}
+          {action === "open"
+            ? copy.addProject.submitOpen
+            : action === "create"
+              ? copy.addProject.submitCreate
+              : busy
+                ? copy.addProject.cloning
+                : copy.addProject.submitClone}
         </Button>
       </DialogFooter>
     </form>

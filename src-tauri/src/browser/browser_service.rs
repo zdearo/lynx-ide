@@ -11,14 +11,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use lynx_browser_protocol::link::{HostLink, LinkEvent};
-use lynx_browser_protocol::message::{FromHost, KeyKind, PageCommand, PageEvent, PageId, ToHost};
+use lynx_browser_protocol::message::{
+    EditCommand, FromHost, KeyKind, PageCommand, PageEvent, PageId, ToHost,
+};
 
 use crate::persistence::AppDatabase;
 use crate::team::team_model::TeamMember;
@@ -37,13 +39,29 @@ use super::browser_state::{BrowserPageInfo, BrowserState, BrowserStatus, Browser
 use super::engine_files::{self, EngineStatus};
 use super::engine_install_error::EngineInstallError;
 use super::engine_installer::{EngineInstallLock, EngineProgress, install};
+use super::engine_link::{EngineLink, RemoteEngines};
 use super::engine_location::locate;
 use super::engine_manifest::manifest_url;
 use super::page_control::{Holder, PageControl};
 use super::page_log::PageLog;
-use super::page_owner::PageOwner;
+use super::page_owner::{PageOwner, SessionOwners};
 use super::page_thumbnail;
+use super::remote_link::{RemoteEvent, RemoteLink};
 use super::web_address::normalize;
+use crate::agents::hook_hub::ToolHandler;
+use crate::remote::server_connection::Endpoint;
+use lynx_browser_protocol::remote::HostTool;
+use lynx_core::chat::conversation_key::SessionKey;
+
+/// The bot of a host that `session` is a conversation of; its pages are its own, not a worktree's.
+fn host_owner(host_id: &str, session: &str) -> Option<PageOwner> {
+    match session.parse::<SessionKey>() {
+        Ok(key @ SessionKey::Thread { .. }) => Some(PageOwner::Bot {
+            id: format!("{}@{host_id}", key.bot()),
+        }),
+        _ => None,
+    }
+}
 
 /// The agent's own page load, while it runs: the ask ends when the guard drops, however the call ends.
 pub struct AgentLoading<'a> {
@@ -463,6 +481,13 @@ pub trait BrowserEvents: Send + Sync + 'static {
 
     /// No agent is in control of a page any more.
     fn agent_released(&self) {}
+    /// An engine install on a host moved on.
+    fn engine_progress(&self, _progress: EngineProgress) {}
+    /// The person's clipboard, for pages on a machine that does not have it.
+    fn clipboard_read(&self) -> Option<String> {
+        None
+    }
+    fn clipboard_write(&self, _text: String) {}
 
     /// Who may act on a page changed: the person took it, or gave it back.
     fn control_changed(&self, _page: PageId, _holder: Holder) {}
@@ -609,7 +634,8 @@ impl Page {
 }
 
 struct Inner {
-    link: Option<Arc<HostLink>>,
+    /// Always there: it knows which engine each page is on.
+    link: Option<Arc<EngineLink>>,
     /// The engine's own status and the error it failed with, if any.
     engine: BrowserStatus,
     engine_error: Option<String>,
@@ -670,14 +696,28 @@ impl Inner {
             .and_then(|page| self.pages.get(&page))
             .map(|page| page.content.clone())
             .unwrap_or_default();
+        // A page on a host does not depend on the engine of this computer.
+        let remote = page.is_some_and(|page| {
+            self.link
+                .as_ref()
+                .is_some_and(|link| link.remote(page).is_some())
+        });
         BrowserState {
-            status: self.engine,
+            status: if remote {
+                BrowserStatus::Running
+            } else {
+                self.engine
+            },
             url: content.url,
             title: content.title,
             loading: content.loading,
             can_go_back: content.can_go_back,
             can_go_forward: content.can_go_forward,
-            error: self.engine_error.clone().or(content.error),
+            error: self
+                .engine_error
+                .clone()
+                .filter(|_| !remote)
+                .or(content.error),
             detached: page
                 .is_some_and(|id| self.pages.get(&id).is_some_and(|entry| entry.detached)),
             page,
@@ -989,6 +1029,18 @@ fn registry_tab_state(inner: &Inner, tab_id: &str) -> Option<BrowserTabState> {
 /// What the page answered to a DevTools call: its result, or the message of its error.
 type CdpAnswer = Result<Value, String>;
 
+/// What a copy would take: the selection of the focused field or of the document, also inside
+/// frames of the same site. Password fields give nothing, as in any browser.
+const SELECTED_TEXT: &str = "(function read(view) { let node = view.document.activeElement; \
+    while (node && node.shadowRoot && node.shadowRoot.activeElement) node = node.shadowRoot.activeElement; \
+    if (node && node.tagName === 'IFRAME') { try { return read(node.contentWindow); } catch (error) { return ''; } } \
+    if (node && typeof node.selectionStart === 'number') { if (node.type === 'password') return ''; \
+    return node.value.slice(node.selectionStart, node.selectionEnd); } \
+    return String(view.getSelection()); })(window)";
+
+/// Runs a host bot's read of a connected account.
+pub type HostConnectors = Box<dyn Fn(&str, HostTool) -> Value + Send + Sync>;
+
 pub struct BrowserService {
     lynx_home: PathBuf,
     events: Arc<dyn BrowserEvents>,
@@ -1011,6 +1063,11 @@ pub struct BrowserService {
     /// Names this run of the service. A new run, after the app starts again, never shares a page id
     /// with an earlier one, so a page id kept from before is not mistaken for a tab of this run.
     run: String,
+    /// Says which worktrees are on a host, whose browser is there too.
+    remotes: OnceLock<Arc<dyn RemoteEngines>>,
+    /// What runs the tools agents on a host call, and where their sessions are named.
+    host_tools: OnceLock<(Arc<dyn ToolHandler>, SessionOwners)>,
+    host_connectors: OnceLock<HostConnectors>,
 }
 
 impl BrowserService {
@@ -1025,7 +1082,7 @@ impl BrowserService {
             frames,
             database: None,
             inner: Mutex::new(Inner {
-                link: None,
+                link: Some(Arc::default()),
                 engine: BrowserStatus::Stopped,
                 engine_error: None,
                 pages: HashMap::new(),
@@ -1053,6 +1110,9 @@ impl BrowserService {
             next_cdp_id: AtomicU32::new(1),
             installing: EngineInstallLock::default(),
             run: new_run_id(),
+            remotes: OnceLock::new(),
+            host_tools: OnceLock::new(),
+            host_connectors: OnceLock::new(),
         }
     }
 
@@ -1170,7 +1230,7 @@ impl BrowserService {
         install(&self.lynx_home, &manifest_url(), force, report)?;
         // An engine that failed to start, or was missing, is not a failure any more.
         let mut inner = self.lock();
-        if inner.link.is_none() {
+        if !inner.link.as_ref().is_some_and(|link| link.local_alive()) {
             inner.engine = BrowserStatus::Stopped;
             inner.engine_error = None;
             self.publish(&mut inner);
@@ -1305,7 +1365,8 @@ impl BrowserService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut inner = self.lock();
-        if inner.link.as_ref().is_some_and(|link| link.is_alive()) {
+        let router = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+        if router.local_alive() {
             return Ok(());
         }
         let host = locate(&self.lynx_home)
@@ -1316,11 +1377,7 @@ impl BrowserService {
         inner.engine_error = None;
         self.publish(&mut inner);
 
-        // The callback runs before `spawn` has returned the link, so it reaches it through a cell
-        // filled in right after. Frames only start once a page exists.
-        let cell: Arc<OnceLock<Weak<HostLink>>> = Arc::new(OnceLock::new());
         let service = Arc::downgrade(self);
-        let callback_cell = Arc::clone(&cell);
         let cache_root = if self.lynx_home.is_absolute() {
             self.lynx_home.join("browser-profiles")
         } else {
@@ -1332,7 +1389,7 @@ impl BrowserService {
         drop(inner);
         let link = HostLink::spawn_with_cache(&host, &cache_root, move |event| {
             if let Some(service) = service.upgrade() {
-                service.on_link_event(event, callback_cell.get());
+                service.on_link_event(event);
             }
         });
         let mut inner = self.lock();
@@ -1344,8 +1401,7 @@ impl BrowserService {
                 return Err(error);
             }
         };
-        let _ = cell.set(Arc::downgrade(&link));
-        inner.link = Some(Arc::clone(&link));
+        router.set_local(Some(link));
 
         // The engine takes commands once it says it is ready.
         let (mut inner, timeout) = self
@@ -1363,11 +1419,139 @@ impl BrowserService {
                     .clone()
                     .unwrap_or_else(|| "the browser engine stopped".to_owned())
             };
-            inner.link = None;
+            router.set_local(None);
             self.fail_engine(&mut inner, message.clone());
             return Err(BrowserError::EngineFailed(message));
         }
         Ok(())
+    }
+
+    pub fn set_remote_engines(&self, remotes: Arc<dyn RemoteEngines>) {
+        let _ = self.remotes.set(remotes);
+    }
+
+    /// The browser link of the host an owner's worktree is on; None on this computer.
+    pub(crate) fn host_of(
+        self: &Arc<Self>,
+        owner: &PageOwner,
+    ) -> Result<Option<(Arc<RemoteLink>, String)>, BrowserError> {
+        let Some(remotes) = self.remotes.get() else {
+            return Ok(None);
+        };
+        let engine = match owner {
+            PageOwner::Workspace { worktree_path } => remotes.resolve(worktree_path),
+            // `<bot>@<host>` is a bot that lives there.
+            PageOwner::Bot { id } => match id.split_once('@') {
+                Some((_, host)) => remotes.host(host),
+                None => return Ok(None),
+            },
+            PageOwner::Personal => return Ok(None),
+        };
+        let Some(engine) = engine.map_err(BrowserError::Remote)? else {
+            return Ok(None);
+        };
+        let link = self.attach_host(engine.host_id, engine.host_name, engine.endpoint)?;
+        Ok(Some((link, engine.path)))
+    }
+
+    /// The browser line to a host. It follows the host's connection, so agents there can ask for
+    /// tools with no tab open here.
+    pub(crate) fn attach_host(
+        self: &Arc<Self>,
+        host_id: String,
+        host_name: String,
+        endpoint: Arc<Endpoint>,
+    ) -> Result<Arc<RemoteLink>, BrowserError> {
+        let router = self.lock().link.clone().ok_or(BrowserError::NotRunning)?;
+        let service = Arc::downgrade(self);
+        let host = host_id.clone();
+        Ok(router.host(&host_id, || {
+            RemoteLink::start(
+                host_name,
+                endpoint,
+                Box::new(move |event| {
+                    let service = service.upgrade()?;
+                    match event {
+                        RemoteEvent::Engine(message) => {
+                            service.on_link_event(LinkEvent::Message(message));
+                        }
+                        RemoteEvent::Progress(progress) => {
+                            service.events.engine_progress(progress);
+                        }
+                        RemoteEvent::Tool(tool) => return Some(service.host_tool(&host, *tool)),
+                    }
+                    None
+                }),
+            )
+        }))
+    }
+
+    /// Who answers a host's bot that reads the person's connected accounts.
+    pub fn set_host_connectors(&self, connectors: HostConnectors) {
+        let _ = self.host_connectors.set(connectors);
+    }
+
+    pub fn set_host_tools(&self, tools: Arc<dyn ToolHandler>, owners: SessionOwners) {
+        let _ = self.host_tools.set((tools, owners));
+    }
+
+    /// Runs a `browser_*` tool for an agent on a host, on the pages of its worktree.
+    fn host_tool(&self, host_id: &str, tool: HostTool) -> Value {
+        let refuse =
+            |text: &str| json!({ "isError": true, "content": [{ "type": "text", "text": text }] });
+        if lynx_core::bots::connector_tools::handles(&tool.name)
+            || tool.name == lynx_core::bots::bot_github_review::TOOL
+            || tool.name.starts_with("bot_trigger_")
+        {
+            return match self.host_connectors.get() {
+                Some(connectors) => connectors(host_id, tool),
+                None => refuse("Connected accounts are unavailable."),
+            };
+        }
+        if !tool.name.starts_with("browser_") {
+            return refuse("Only the browser_* tools run on the desktop.");
+        }
+        let owner = host_owner(host_id, &tool.session).or_else(|| {
+            let remotes = self.remotes.get()?;
+            let worktree_path = remotes.worktree_key(host_id, &tool.worktree)?;
+            Some(PageOwner::Workspace { worktree_path })
+        });
+        let (Some(owner), Some((tools, owners))) = (owner, self.host_tools.get()) else {
+            return refuse("Open this worktree in Lynx on your computer to use its browser.");
+        };
+        let session = match (&owner, tool.session.parse::<SessionKey>()) {
+            // A host's bot takes its thread's tab route, pause included; `@<host>` is never local.
+            (PageOwner::Bot { id }, Ok(SessionKey::Thread { thread, .. })) => {
+                SessionKey::thread(id, &thread).to_string()
+            }
+            // The host names its sessions; the prefix keeps one from passing as a local one.
+            _ => format!("host:{host_id}:{}", tool.session),
+        };
+        owners.set(&session, owner);
+        tools.call(&session, &tool.agent, &tool.name, tool.arguments)
+    }
+
+    /// Starts the engine the owner's pages run on: the host's for a worktree there, else this
+    /// computer's. Blocks, so call it off the async runtime.
+    pub fn ensure_engine_for(
+        self: &Arc<Self>,
+        owner: &PageOwner,
+    ) -> Result<Option<Arc<RemoteLink>>, BrowserError> {
+        match self.host_of(owner)? {
+            Some((link, _)) => {
+                link.ensure().map_err(BrowserError::Remote)?;
+                Ok(Some(link))
+            }
+            None => {
+                self.ensure_running()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The host link of a page that is there.
+    pub(crate) fn remote_page(&self, page: PageId) -> Option<Arc<RemoteLink>> {
+        self.lock().link.as_ref()?.remote(page)
     }
 
     /// The page an owner's agents use, made the first time an agent needs one. Blocks until the
@@ -1376,7 +1560,7 @@ impl BrowserService {
         if owner.is_personal() {
             return Err(BrowserError::PersonalPagePrivate);
         }
-        self.ensure_running()?;
+        self.ensure_engine_for(owner)?;
         self.make_page(owner.clone(), true, None)
     }
 
@@ -1388,7 +1572,7 @@ impl BrowserService {
         url: Option<&str>,
     ) -> Result<BrowserPageInfo, BrowserError> {
         let address = url.map(normalize).transpose()?;
-        self.ensure_running()?;
+        self.ensure_engine_for(&owner)?;
         let page = self.make_page(owner, false, address.as_deref())?;
         self.show_page(page)?;
         if let Some(address) = address {
@@ -1405,7 +1589,7 @@ impl BrowserService {
         url: &str,
     ) -> Result<BrowserPageInfo, BrowserError> {
         let address = normalize(url)?;
-        self.ensure_running()?;
+        self.ensure_engine_for(&owner)?;
         let page = self.make_page(owner, false, Some(&address))?;
         if let Err(error) = self.send(page, PageCommand::Navigate { url: address }) {
             let _ = self.close_page(page);
@@ -2099,7 +2283,15 @@ impl BrowserService {
             self.wait_created(page)?;
             return Ok(page);
         }
-        self.ensure_running()?;
+        let owner = {
+            let inner = self.lock();
+            let tab = inner
+                .registry
+                .tab(tab_id)
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            find_instance_info(&inner, &tab.instance_id)?.owner.clone()
+        };
+        let host = self.ensure_engine_for(&owner)?;
         let (page, link, url) = {
             let mut inner = self.lock();
             let tab = inner
@@ -2135,6 +2327,9 @@ impl BrowserService {
             };
             inner.pages.insert(page, entry);
             inner.registry.bind_page(tab_id, page);
+            if let Some(host) = &host {
+                link.route(page, Arc::clone(host), tab_id.to_owned());
+            }
             if let Err(error) = link.send(&create) {
                 let mut next = inner.registry.clone();
                 next.unbind_page(page);
@@ -2158,7 +2353,9 @@ impl BrowserService {
         for method in DIAGNOSTIC_DOMAINS {
             let _ = self.cdp(page, method, Value::Null, DIAGNOSTICS_TIMEOUT);
         }
-        if !url.is_empty() && url != "about:blank" {
+        // A page the host kept running is where it is; loading it again would lose its state.
+        let adopted = host.is_some_and(|host| host.adopted(page));
+        if !adopted && !url.is_empty() && url != "about:blank" {
             if let Err(error) = self.require_hydrated_page(tab_id, page) {
                 self.discard_hydrated_page(page, &link);
                 return Err(error);
@@ -2184,7 +2381,7 @@ impl BrowserService {
         Ok(())
     }
 
-    fn discard_hydrated_page(&self, page: PageId, link: &Arc<HostLink>) {
+    fn discard_hydrated_page(&self, page: PageId, link: &Arc<EngineLink>) {
         self.forget_page(page, false);
         let _ = link.send(&ToHost::ClosePage { page });
     }
@@ -2322,7 +2519,8 @@ impl BrowserService {
         if agent && owner.is_personal() {
             return Err(BrowserError::PersonalPagePrivate);
         }
-        let (page, create) = {
+        let host = self.host_of(&owner)?;
+        let (page, create, tab_id) = {
             let mut inner = self.lock();
             if agent && let Some(existing) = inner.agent_pages.get(&owner).copied() {
                 drop(inner);
@@ -2349,18 +2547,22 @@ impl BrowserService {
                 inner.agent_pages.insert(owner, page);
             }
             inner.registry.bind_page(&tab_id, page);
-            (page, create)
+            (page, create, tab_id)
         };
         let Some(link) = self.lock().link.clone() else {
             self.forget_page(page, true);
             return Err(BrowserError::NotRunning);
         };
+        if let Some((host, _)) = host {
+            link.route(page, host, tab_id);
+        }
         if let Err(error) = link.send(&create) {
             self.forget_page(page, true);
             return Err(error.into());
         }
         if let Err(error) = self.wait_created(page) {
             self.forget_page(page, true);
+            let _ = link.send(&ToHost::ClosePage { page });
             return Err(error);
         }
         // A request sent before the page log's domains are on is never seen, so they are awaited
@@ -2550,8 +2752,10 @@ impl BrowserService {
     /// to it. Blocks for the engine's start-up, so call it off the async runtime.
     pub fn open(self: &Arc<Self>, url: Option<&str>) -> Result<BrowserState, BrowserError> {
         let address = url.map(normalize).transpose()?;
-        self.ensure_running()?;
         let shown = self.lock().shown;
+        if shown.and_then(|page| self.remote_page(page)).is_none() {
+            self.ensure_running()?;
+        }
         if let (Some(address), Some(page)) = (address, shown) {
             self.send(page, PageCommand::Navigate { url: address })?;
         }
@@ -2741,6 +2945,14 @@ impl BrowserService {
 
     /// Sends one command to a page, if the engine is running.
     pub fn send(&self, page: PageId, command: PageCommand) -> Result<(), BrowserError> {
+        if !self
+            .lock()
+            .link
+            .as_ref()
+            .is_some_and(|link| link.reaches(page))
+        {
+            return Err(BrowserError::NotRunning);
+        }
         self.send_link(&ToHost::Page { page, command })
     }
 
@@ -2852,7 +3064,45 @@ impl BrowserService {
             }
             drop(inner);
         }
+        // A host's engine has its own clipboard; the person's is here.
+        if let PageCommand::Edit {
+            command: edit @ (EditCommand::Copy | EditCommand::Cut | EditCommand::Paste),
+        } = command
+            && self.remote_page(page).is_some()
+        {
+            let service = Arc::clone(self);
+            std::thread::spawn(move || {
+                if let Err(error) = service.remote_clipboard(page, edit) {
+                    log::error!("clipboard of a remote page: {error}");
+                }
+            });
+            return Ok(());
+        }
         self.send(page, command)
+    }
+
+    fn remote_clipboard(&self, page: PageId, edit: EditCommand) -> Result<(), BrowserError> {
+        if edit == EditCommand::Paste {
+            let Some(text) = self.events.clipboard_read() else {
+                return Ok(());
+            };
+            return self.send(page, PageCommand::Text { text });
+        }
+        let answer = self.cdp(
+            page,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": SELECTED_TEXT, "returnByValue": true }),
+            DIAGNOSTICS_TIMEOUT,
+        )?;
+        let selected = answer["result"]["value"].as_str().unwrap_or_default();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        self.events.clipboard_write(selected.to_owned());
+        if edit == EditCommand::Cut {
+            self.send(page, PageCommand::Edit { command: edit })?;
+        }
+        Ok(())
     }
 
     /// The agent asks for a load of the page. While the guard lives, the load that begins is the
@@ -3068,7 +3318,7 @@ impl BrowserService {
     }
 
     /// Runs on the link's reader thread for everything the engine says.
-    fn on_link_event(&self, event: LinkEvent, link: Option<&Weak<HostLink>>) {
+    fn on_link_event(&self, event: LinkEvent) {
         match event {
             LinkEvent::Message(FromHost::Ready) => {
                 let mut inner = self.lock();
@@ -3080,6 +3330,9 @@ impl BrowserService {
                 {
                     let mut inner = self.lock();
                     let tab_id = inner.registry.tab_id_for_page(page).map(str::to_owned);
+                    if let Some(link) = &inner.link {
+                        link.unroute(page);
+                    }
                     inner.pages.remove(&page);
                     inner.agent_pages.retain(|_, owned| *owned != page);
                     if inner.shown == Some(page) {
@@ -3102,21 +3355,38 @@ impl BrowserService {
                 surface::forget(page);
             }
             LinkEvent::Message(FromHost::Page { page, event }) => {
-                self.on_page_event(page, event, link);
+                self.on_page_event(page, event);
             }
             LinkEvent::Closed => {
+                // Only this computer's engine ends this way; pages on hosts stay.
                 let stopping = self.stopping.load(Ordering::Acquire);
                 let pages: Vec<PageId> = {
                     let mut inner = self.lock();
-                    let pages: Vec<PageId> = inner.pages.keys().copied().collect();
-                    for entry in inner.pages.values() {
-                        entry.pointer.release();
+                    let router = inner.link.clone();
+                    let here = |page: &PageId| {
+                        router
+                            .as_ref()
+                            .is_none_or(|link| link.remote(*page).is_none())
+                    };
+                    let pages: Vec<PageId> = inner
+                        .pages
+                        .keys()
+                        .copied()
+                        .filter(|page| here(page))
+                        .collect();
+                    for page in &pages {
+                        if let Some(entry) = inner.pages.remove(page) {
+                            entry.pointer.release();
+                        }
+                        inner.registry.unbind_page(*page);
                     }
-                    inner.pages.clear();
-                    inner.agent_pages.clear();
-                    inner.registry.clear_page_bindings();
-                    inner.shown = None;
-                    inner.link = None;
+                    inner.agent_pages.retain(|_, page| !pages.contains(page));
+                    if inner.shown.is_some_and(|page| pages.contains(&page)) {
+                        inner.shown = None;
+                    }
+                    if let Some(router) = &router {
+                        router.set_local(None);
+                    }
                     inner.engine = if stopping {
                         BrowserStatus::Stopped
                     } else {
@@ -3168,14 +3438,14 @@ impl BrowserService {
         self.publish(&mut inner);
     }
 
-    fn on_page_event(&self, page: PageId, event: PageEvent, link: Option<&Weak<HostLink>>) {
+    fn on_page_event(&self, page: PageId, event: PageEvent) {
         match event {
             PageEvent::Frame {
                 slot,
                 width,
                 height,
             } => {
-                let Some(link) = link.and_then(Weak::upgrade) else {
+                let Some(link) = self.lock().link.clone() else {
                     return;
                 };
                 // A frame is copied only when the person sees it, the list needs a picture, or a
@@ -3195,7 +3465,10 @@ impl BrowserService {
                 };
                 if shown || due || wanted {
                     let mut pixels = Vec::new();
-                    if link.copy_frame(slot, width, height, &mut pixels).is_ok() {
+                    if link
+                        .copy_frame(page, slot, width, height, &mut pixels)
+                        .is_ok()
+                    {
                         if due && let Some(png) = page_thumbnail::encode(width, height, &pixels) {
                             self.store_thumbnail(page, &png);
                         }
@@ -3819,9 +4092,12 @@ impl BrowserService {
     /// Stops the engine. Safe to call when it is not running.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
-        let link = self.lock().link.take();
-        // Dropping the last handle stops the process, which can take a moment.
-        drop(link);
+        let link = self.lock().link.clone();
+        if let Some(link) = link {
+            // Stops this computer's process, which can take a moment. Hosts keep their pages.
+            link.set_local(None);
+            link.disconnect_hosts();
+        }
         let pages: Vec<PageId> = {
             let mut inner = self.lock();
             let pages = inner.pages.keys().copied().collect();
@@ -4279,7 +4555,7 @@ mod tests {
             inner.agent_pages.insert(workspace("/a"), page);
             inner.shown = Some(page);
         }
-        service.on_link_event(LinkEvent::Message(FromHost::PageClosed { page }), None);
+        service.on_link_event(LinkEvent::Message(FromHost::PageClosed { page }));
         assert!(service.pages().is_empty());
         assert_eq!(service.state().page, None);
         assert!(service.turn_of(page).is_none());

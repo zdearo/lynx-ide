@@ -32,7 +32,7 @@ const start: Record<NavigationViewId, string> = {
   projects: "getting-started/first-project",
   browsers: "workspace/browser",
   bots: "bots/overview",
-  remote: "remote/ssh",
+  preview: "remote/ssh",
 };
 export default function HelpCenter({
   onOpenChange,

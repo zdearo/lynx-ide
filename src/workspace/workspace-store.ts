@@ -9,7 +9,6 @@ import {
   type Repo,
   type WorktreeInfo,
 } from "@/bindings";
-import { isSshProjectId } from "@/remote/worktree-key";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { forgetSidebarIcon } from "@/sidebar-icons/sidebar-icon-store";
 import { forEachBounded } from "@/workspace/projects/bounded-concurrency";
@@ -97,6 +96,11 @@ interface WorkspaceState {
   createProject: (
     parentPath: string,
     name: string,
+    destination?: ScopeId,
+  ) => Promise<Repo>;
+  cloneProject: (
+    parentPath: string,
+    url: string,
     destination?: ScopeId,
   ) => Promise<Repo>;
   removeRepo: (repoId: string) => Promise<void>;
@@ -529,6 +533,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       );
     },
 
+    async cloneProject(parentPath, url, destination = get().activeWorkspaceId) {
+      return registerRepo(
+        await unwrap(commands.cloneProject(parentPath, url, destination)),
+      );
+    },
+
     async removeRepo(repoId) {
       await unwrap(commands.removeRepo(repoId));
       forgetSidebarIcon("project", repoId);
@@ -588,7 +598,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           commands.createWorktree(draft.repoId, draft.name, draft.baseRef),
         );
         await get().refreshWorktrees(draft.repoId);
-        if (!isSshProjectId(draft.repoId)) select(created.path);
+        select(created.path);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         set({ draft: { ...draft, error: message } });

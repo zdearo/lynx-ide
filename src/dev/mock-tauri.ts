@@ -664,7 +664,7 @@ export function installMockTauri(scenario: string): void {
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
-  // One SSH host with two checkouts, so the Remote view and the worktree
+  // One SSH host with two checkouts, so the machine settings and the worktree
   // previews have something to show without a real host.
   const mockRemoteHosts = full
     ? [
@@ -3512,6 +3512,7 @@ export function installMockTauri(scenario: string): void {
             return previews.sort((a, b) => b.at - a.at).slice(0, 1);
           });
         case "bots_sync_hosts":
+        case "bots_host_asks":
           return [];
         case "bots_move_state":
           return false;
@@ -4000,6 +4001,9 @@ export function installMockTauri(scenario: string): void {
           return { members: [], runningWorkers: 0, runs: 0 };
         case "bots_workers":
           return structuredClone(mockBotWorkers.get(String(args.id)) ?? []);
+        case "bots_desktop_grants":
+        case "bots_revoke_desktop_access":
+          return [];
         case "bots_grants":
           return structuredClone(mockGrants.get(String(args.id)) ?? []);
         case "bots_approve_access": {
@@ -4989,6 +4993,108 @@ export function installMockTauri(scenario: string): void {
         }
         case "remote_hosts":
           return structuredClone(mockRemoteHosts);
+        case "remote_host_save": {
+          const { label, alias } = args as { label: string; alias: string };
+          const host = { ...mockRemoteHosts[0], id: alias, label, alias };
+          mockRemoteHosts.push(host);
+          return structuredClone(host);
+        }
+        case "remote_ssh_hosts":
+          return [
+            {
+              alias: "build-pc",
+              hostname: "10.0.0.5",
+              user: "ada",
+              port: null,
+            },
+            {
+              alias: "gaming-pc",
+              hostname: "192.168.0.10",
+              user: "ada",
+              port: 2222,
+            },
+            { alias: "pi", hostname: null, user: null, port: null },
+            {
+              alias: "github.com",
+              hostname: "github.com",
+              user: "git",
+              port: null,
+            },
+          ];
+        case "remote_ssh_alias_draft":
+        case "remote_ssh_alias_add": {
+          const [user, address] = String(args.target).split("@");
+          return command === "remote_ssh_alias_add"
+            ? address
+            : {
+                alias: address,
+                block: `Host ${address}\n  HostName ${address}\n  User ${user}\n`,
+              };
+        }
+        case "remote_machine_check":
+          return {
+            ssh: "ready",
+            detail: null,
+            fingerprint: null,
+            tools: {
+              git: "ready",
+              gh: "ready",
+              packageManager: "apt",
+              privilege: "sudoPrompt",
+              result: "checked",
+            },
+            agents: [
+              { agent: "claude", installed: true, signedIn: true },
+              { agent: "codex", installed: true, signedIn: false },
+              { agent: "opencode", installed: false, signedIn: false },
+            ],
+            ghSignedIn: true,
+            health: {
+              diskFreeMib: 82000,
+              diskMib: 196000,
+              memoryFreeMib: 9100,
+              memoryMib: 16000,
+              serverOutdated: false,
+            },
+          };
+        case "remote_accounts_local":
+          return ["claude", "codex", "github"];
+        case "remote_accounts_copy":
+          return [];
+        case "remote_host_sessions":
+          return args.id === MOCK_HOST_ID
+            ? [
+                {
+                  id: "host-shell",
+                  cwd: "/home/dev/web-app",
+                  pid: 4242,
+                  memoryMib: 186,
+                  cpuPercent: 3,
+                },
+              ]
+            : [];
+        case "remote_host_session_stop":
+        case "remote_host_server_update":
+        case "remote_host_probe":
+          if (mockRemoteHosts[0]?.status !== "connected")
+            throw new Error("Could not reach the host.");
+          return null;
+        case "remote_host_folders": {
+          const path = String(args.path) || "/home/dev";
+          return {
+            path,
+            git: path.endsWith("web-app"),
+            folders: [
+              { name: "web-app", git: true },
+              { name: "notes", git: false },
+            ],
+          };
+        }
+        // The mock has no checkout to add; the request itself is what is checked.
+        case "remote_project_create":
+          throw "The mock host cannot create projects";
+        case "remote_repo_origin":
+          return "git@github.com:dev/web-app.git";
         case "remote_checkouts":
           return structuredClone(mockRemoteCheckouts);
         case "remote_previews":
@@ -5009,13 +5115,12 @@ export function installMockTauri(scenario: string): void {
             ? [5173]
             : [];
         case "remote_worktree_preview_open": {
-          const preview = mockStartPreview(MOCK_HOST_ID, Number(args.port));
           return mockBrowser.createBackgroundPage(
             {
               kind: "workspace",
               worktreePath: String(args.worktreePath),
             },
-            preview.url,
+            `http://localhost:${args.port}/`,
             `localhost:${args.port}`,
           );
         }
@@ -5060,6 +5165,18 @@ export function installMockTauri(scenario: string): void {
           const folderId = (args.folderId as string | null) ?? null;
           validateProjectDestination(folderId);
           return structuredClone(addMockRepo(String(args.path), folderId));
+        }
+        case "clone_project": {
+          const url = String(args.url).replace(/\/$/, "");
+          const name = url
+            .replace(/\.git$/, "")
+            .split(/[/:]/)
+            .pop();
+          const folderId = (args.folderId as string | null) ?? null;
+          validateProjectDestination(folderId);
+          return structuredClone(
+            addMockRepo(`${String(args.parentPath)}/${name}`, folderId),
+          );
         }
         case "create_project": {
           const name = String(args.name).trim();
@@ -5188,6 +5305,12 @@ export function installMockTauri(scenario: string): void {
           return engineStatus();
         case "browser_engine_install":
           return await installMockEngine();
+        case "browser_host_engine":
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? { host: "devbox", status: engineStatus() }
+            : null;
+        case "browser_host_engine_install":
+          return { host: "devbox", status: await installMockEngine() };
         case "browser_engine_remove":
           engineInstalled = false;
           return engineStatus();
@@ -5396,6 +5519,10 @@ export function installMockTauri(scenario: string): void {
   // Test hooks: change the config as if another program had edited the file.
   Object.assign(window, {
     __lynxMock: {
+      /** Drops or restores the mock SSH machine. */
+      setHostStatus(status: string) {
+        for (const host of mockRemoteHosts) host.status = status;
+      },
       probe,
       pendingCommands: () => pendingCommands,
       botHistoryReads: () => ({ ...botHistoryReads }),

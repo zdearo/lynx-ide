@@ -104,11 +104,7 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
       <form onSubmit={submit} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>{copy.newWorktree.title}</DialogTitle>
-          <DialogDescription>
-            {remoteDestination
-              ? remoteCopy.worktreeDescription
-              : copy.newWorktree.description}
-          </DialogDescription>
+          <DialogDescription>{copy.newWorktree.description}</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-1.5">
@@ -164,11 +160,6 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
             options={options}
             onChange={setBaseRef}
           />
-          {remoteDestination && (
-            <p className="text-meta text-muted-foreground">
-              {remoteCopy.baseHint}
-            </p>
-          )}
         </div>
 
         <DialogFooter>

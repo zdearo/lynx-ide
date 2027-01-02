@@ -116,6 +116,25 @@ describe("refreshWorktrees", () => {
   });
 });
 
+describe("createWorktree", () => {
+  it("selects the new worktree of a project on a machine too", async () => {
+    const id = "lynx-ssh-project:1";
+    const made = worktree("lynx-ssh://2", { branch: "feat" });
+    useWorkspaceStore.setState({
+      repos: [{ ...repoA, id }],
+      worktrees: { [id]: [] },
+    });
+    api.createWorktree.mockResolvedValue(ok(made));
+    listsByRepo({ [id]: [made] });
+
+    await useWorkspaceStore
+      .getState()
+      .createWorktree({ repoId: id, name: "feat", baseRef: null, error: null });
+
+    expect(useWorkspaceStore.getState().selectedWorktreePath).toBe(made.path);
+  });
+});
+
 describe("createProject", () => {
   it("registers the new repo like an opened one and selects its main worktree", async () => {
     const created = {

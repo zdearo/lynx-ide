@@ -151,6 +151,14 @@ export function SettingsDialog() {
           priorFocus.current.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
+          // A terminal on a machine keeps its own Escape.
+          if (
+            event.target instanceof Element &&
+            event.target.closest(".xterm")
+          ) {
+            event.preventDefault();
+            return;
+          }
           if (!isSearching) return;
           event.preventDefault();
           clearSearch(true);

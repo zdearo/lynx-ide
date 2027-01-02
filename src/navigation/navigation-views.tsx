@@ -1,7 +1,6 @@
-import { lazy, type ComponentType } from "react";
+import type { ComponentType } from "react";
 import {
   BrowsersIcon,
-  DesktopTowerIcon,
   HouseIcon,
   RobotIcon,
   TrayIcon,
@@ -50,15 +49,5 @@ export const NAVIGATION_VIEWS: readonly NavigationView[] = [
     label: copy.navigation.bots,
     icon: RobotIcon,
     panel: BotsPanel,
-  },
-  {
-    id: "remote",
-    label: copy.navigation.remote,
-    icon: DesktopTowerIcon,
-    panel: lazy(() =>
-      import("@/remote/RemotePanel").then(({ RemotePanel }) => ({
-        default: RemotePanel,
-      })),
-    ),
   },
 ];

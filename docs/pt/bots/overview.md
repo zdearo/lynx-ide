@@ -92,23 +92,41 @@ Gatilhos de um bot com ChatGPT ou OpenCode só relatam o que chegou, sem ferrame
 
 ## Bot num host SSH
 
-Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o Claude Code instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**.
+Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o motor escolhido (Claude Code, Codex ou OpenCode), instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**. Os pedidos dele são respondidos também no detalhe do **Inbox**, e um arquivo de texto anexado é copiado para o host.
 
-Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. Ele usa sempre o Claude do host. A lista mostra a última mensagem de cada um.
+Se a máquina do bot não responde, o que você escreve fica na fila daquela conversa com **Waiting for its machine** e sai sozinho quando ela voltar, também depois de fechar o Lynx; o **×** desiste. A vez de um bot dessa máquina num canal daqui espera do mesmo jeito.
+
+Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. O motor e o modelo vêm do que o host tem instalado. A lista mostra a última mensagem de cada um.
 
 Os bots criados por outro computador aparecem quando este se conecta ao mesmo host.
 
-**Workers no host.** Peça uma mudança e o bot delega a um worker do Claude Code na própria máquina, num worktree separado ou no checkout do projeto, e responde quando o relatório chega, mesmo com o Lynx fechado. Os projetos são os que você registrou naquele host (o app os informa a cada mensagem), e a opção **Settings, Orchestration** deste computador precisa estar ligada. O worker roda sem pedir confirmação; uma pergunta dele é respondida automaticamente com "ninguém pode responder". A tela ainda não mostra os workers do host: a conversa só diz quais rodam em segundo plano. Para acompanhar um, pergunte ao bot; **Stop** interrompe os da conversa, e apagar a conversa ou o bot também. O worktree novo fica em `~/.lynx-server/bots/worktrees`.
+**Workers no host.** Peça uma mudança e o bot delega a um worker do Claude Code, Codex ou OpenCode na própria máquina, num worktree separado ou no checkout do projeto, e responde quando o relatório chega, mesmo com o Lynx fechado. Os projetos são os que você registrou naquele host (o app os informa a cada mensagem), e a opção **Settings, Orchestration** deste computador precisa estar ligada. Os workers aparecem na conversa como os de um bot deste computador, com os passos, o resultado e um botão para parar só aquele; uma pergunta ou permissão deles chega a você, no cartão e no Inbox. A aba **Work** do bot lista o que cada um faz e os relatórios. **Stop** interrompe os da conversa, e apagar a conversa ou o bot também. O worktree novo fica em `~/.lynx-server/bots/worktrees`.
 
-Por enquanto um bot no host não tem: workers de Codex ou OpenCode, comandos em segundo plano (`bot_start_command`), pedidos de acesso, canais, Work, Files, Connections, Browser, envio de imagem pelo bot, skills, servidores MCP e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+**Skills e MCP no host.** As configurações do bot têm **Skills** e **MCP** como as de um bot local. A pasta de um skill é escolhida neste computador, revisada e copiada para o host. Os segredos de um servidor MCP vão só pelo SSH e ficam no host num arquivo que só a sua conta lê; o comando do servidor precisa existir no host, e o teste do servidor roda lá. Em **Permissions**, as regras de aprovação fazem o bot perguntar antes de chamar as ferramentas protegidas, e o pedido aparece no chat e no **Inbox**.
+
+**Projetos no host.** Antes de delegar ou anexar arquivos de um projeto, o bot pede acesso a ele; o cartão aparece na conversa e, aprovado, o bot retoma sozinho. O acesso é retirado nas configurações do bot, em **Projects**. Com acesso, ele também anexa ao chat um PNG que já existe no projeto (até 4 MiB).
+
+O bot Lynx deste computador vê os bots de todas as máquinas, cria bots e canais num host e propõe mudanças neles, com o cartão aqui.
+
+**Configuração.** Como um bot local, ele lê as próprias configurações, ajusta as instruções e o perfil sem ampliar acessos e propõe skills, servidores MCP ou um bot novo no mesmo host. A proposta aparece num cartão na conversa e só vale depois da sua aprovação.
+
+**Comandos em segundo plano.** O bot pode deixar um comando rodando no host, como um servidor de desenvolvimento, e pará-lo depois. O comando continua com o Lynx fechado e, quando termina, o bot recebe o fim da saída e responde na mesma conversa. Como no chat deste computador, não é preciso liberar padrões. Os comandos não recebem as chaves do bot.
+
+**Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
+
+**Files e Connections no host.** A aba **Files** mostra e edita instruções, memória e notas que estão no host. Em **Connections**, os webhooks são recebidos pelo host; as contas conectadas (GitHub, Linear, Sentry) são as deste computador, liberadas bot a bot como as de um bot local. O login não é copiado para o host: quando o bot consulta uma conta, o pedido vem até este computador, então o Lynx precisa estar aberto e conectado à máquina. Um review de PR proposto pelo bot aparece num cartão na conversa e só é publicado quando você clica, com a conta deste computador.
+
+Por enquanto um bot no host não tem: aviso com o Lynx fechado. Gatilhos funcionam, inclusive mudar código (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 
-Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
+Nas configurações do bot, **Where it lives** move o bot de qualquer motor entre este computador e um host, ou entre hosts. O bot precisa estar parado e fora de canais com outros bots. Vão a pasta, a memória, as conversas, os servidores MCP (com os segredos, só pelo SSH) e as regras de aprovação deles, os canais em que ele está sozinho e os gatilhos. Os gatilhos chegam desligados e com endereço de webhook novo: aponte o remetente para ele antes de ligar; um gatilho de eventos do GitHub que vem para este computador precisa ser configurado de novo, e o Lynx avisa quais ficaram. A origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: chaves, acessos a projetos, comandos aprovados e conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
 
 ## Canais
 
 Um canal é uma conversa entre você e alguns bots. Responde quem você citar com `@`; sem citação, o Lynx escolhe. Cada resposta aparece com o nome e o avatar do bot, e um bot pode passar a vez citando outro. **Stop** interrompe a fila inteira. O histórico antigo é copiado na primeira abertura, e os arquivos originais ficam como estão. Canais não aceitam imagens.
+
+Um canal também pode juntar [bots de um host SSH](#bot-num-host-ssh). Se todos moram na mesma máquina, o canal e a conversa ficam nela e seguem com o Lynx fechado. Um canal que mistura máquinas, ou bots deste computador com bots de host, fica neste computador: os bots de host respondem de lá, e o canal só anda com o Lynx aberto e o host ao alcance. Com o **Jev** ligado, a chave dele vai ao host pelo SSH junto com a mensagem e fica num arquivo que só a sua conta lê; ao mandar a próxima mensagem com o Jev desligado, ela é apagada.
 
 ## Mensagens entre bots
 
@@ -116,7 +134,7 @@ Os bots deste computador podem chamar uns aos outros e conversar em privado, um 
 
 Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
 
-Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro, e bots de um host SSH ainda não participam.
+Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro. Bots de máquinas diferentes também conversam: o computador leva a mensagem de uma à outra, e a conversa fica nele. Com o Lynx fechado, o que um bot de host manda para outra máquina fica guardado no host e é entregue quando você abrir o Lynx. Se a máquina de quem recebe estiver fora do ar, a mensagem espera neste computador e é enviada quando ela voltar.
 
 ## Memória
 
@@ -131,4 +149,4 @@ Editar e reenviar uma mensagem, ramificar a partir dela e buscar dentro da conve
 - [Permissões](./permissions.md)
 - [Projetos](./projects.md)
 
-**Chaves.** Em **Keys**, nas configurações do bot, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só neste computador, o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.
+**Chaves.** Em **Keys**, nas configurações do bot, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só na máquina do bot (este computador ou o host, para onde vão por SSH), o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.

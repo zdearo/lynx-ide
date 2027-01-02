@@ -18,21 +18,10 @@ mod store;
 use std::fs;
 
 pub(super) const LEGACY_CONVERSATION_FILE: &str = "conversation.json";
-/// The longest message the user may send, in characters.
-pub const MAX_MESSAGE: usize = 4000;
+pub use lynx_core::bots::channel_chat::{Author, MAX_MESSAGE};
 /// How much of the earlier conversation goes back to the CLI with each message. Command lines are
 /// capped, and the newest turns matter most.
 const MAX_CONTEXT: usize = 12_000;
-
-/// Who wrote a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum Author {
-    User,
-    Bot,
-    /// A reply that did not come: kept for the user to see, never sent back to the engine.
-    Error,
-}
 
 /// One message of a conversation. `at` is when it was written, in seconds since the Unix epoch.
 /// `speaker` is the bot that wrote a message in a channel; a bot's own chat leaves it empty.

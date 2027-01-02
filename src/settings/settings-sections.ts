@@ -1,6 +1,7 @@
 import {
   ArrowsClockwiseIcon,
   CodeIcon,
+  DesktopTowerIcon,
   FolderSimpleIcon,
   GaugeIcon,
   GitBranchIcon,
@@ -80,6 +81,7 @@ export const SETTINGS_SECTIONS: Record<SettingsSectionId, SettingsSection> = {
   },
   bots: { icon: RobotIcon },
   shapes: { icon: ShapesIcon },
+  machines: { icon: DesktopTowerIcon },
   connections: { icon: PlugsConnectedIcon },
   browser: {
     icon: GlobeIcon,
@@ -110,6 +112,7 @@ export const SETTINGS_GROUPS: readonly {
       "agents",
       "bots",
       "shapes",
+      "machines",
       "connections",
       "browser",
     ],
@@ -178,6 +181,13 @@ function target(
 }
 
 export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
+  target(
+    "machines",
+    undefined,
+    "settings-machines",
+    page.sections.machines.label,
+    "ssh remote host environment máquina remoto ambiente servidor",
+  ),
   target(
     "agents",
     "roles",

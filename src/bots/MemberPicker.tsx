@@ -1,16 +1,21 @@
 import type { BotSummary } from "@/bindings";
-import { isHostBot } from "@/bots/bots-store";
 import { cn } from "@/lib/utils";
+
+/** The machine of a bot's id: empty for this computer. */
+const machineOf = (id: string) => id.split("@")[1] ?? "";
 
 /** The bots of a channel, as toggle chips: the ones picked are its members. */
 export function MemberPicker({
   bots,
   value,
   onChange,
+  machine,
 }: {
   bots: BotSummary[];
   value: string[];
   onChange: (members: string[]) => void;
+  /** The host that keeps a channel that exists: only its bots can be in it. */
+  machine?: string;
 }) {
   function toggle(id: string) {
     onChange(
@@ -23,8 +28,7 @@ export function MemberPicker({
   return (
     <div className="flex flex-wrap gap-1.5">
       {bots
-        // A bot on an SSH host talks only there, so it joins no channel.
-        .filter((bot) => !isHostBot(bot.id))
+        .filter((bot) => machine === undefined || machineOf(bot.id) === machine)
         .map((bot) => {
           const picked = value.includes(bot.id);
           return (
@@ -41,6 +45,8 @@ export function MemberPicker({
               )}
             >
               {bot.name}
+              {/* A host's bot shows its machine where a local one shows its team. */}
+              {machineOf(bot.id) && ` · ${bot.team ?? ""}`}
             </button>
           );
         })}

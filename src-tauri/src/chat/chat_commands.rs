@@ -15,27 +15,38 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
-use super::chat_history::ChatHistory;
+use super::chat_history::{self, ChatHistory};
 use super::chat_models;
 use super::chat_queue::{ChatQueue, Outgoing, QueuedMessage};
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
+use super::remote_chats::RemoteChats;
+use super::triggered_chat::ChatStarted;
 use super::worker_runs::{self, ChatWorkerStarted, WorkerRuns};
 use crate::bots::bot_private_app;
 use crate::bots::channel_chat::ChannelChat;
 use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
+use crate::bots::host_bridge;
+use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::service::Orchestration;
 use crate::persistence::{ChatPage, ChatRecord};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::server_connection::Endpoint;
 use crate::team::team_model::Outcome;
 use crate::workspace::workspace_service::WorkspaceService;
-use lynx_core::chat::chat_dispatch::{ChatDispatch, ChatHost, PromptText, report_launch};
+use crate::workspace::worktree_target::WorktreeTarget;
+use lynx_core::chat::chat_dispatch::WorkerOrder;
+use lynx_core::chat::chat_dispatch::{
+    ChatDispatch, ChatHost, PromptText, report_launch, without_plan_command,
+};
 use lynx_core::chat::worker_runs::WorkerStarted;
+use lynx_core::storage::NewChatMessage;
 use lynx_server::bot_rpc::BotRequest;
+use lynx_server::protocol::{ChatAction, ChatCommand, ChatRecord as HostRecord};
 
 #[tauri::command]
 #[specta::specta]
@@ -61,7 +72,7 @@ pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatR
 }
 
 /// The conversation loop of `lynx-core`, over the app's state.
-pub(super) fn dispatcher(app: &AppHandle) -> ChatDispatch {
+pub(crate) fn dispatcher(app: &AppHandle) -> ChatDispatch {
     ChatDispatch {
         history: Arc::clone(&app.state::<Arc<ChatHistory>>()),
         sessions: Arc::clone(&app.state::<Arc<ChatSessions>>()),
@@ -84,7 +95,10 @@ impl ChatHost for AppChatHost {
         }
     }
 
-    fn queue(&self, session: &str, queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+    fn queue(&self, session: &str, mut queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+        if let Some(bridge) = self.0.try_state::<Arc<host_bridge::HostBridge>>() {
+            queue.extend(bridge.waiting(session));
+        }
         let event = ChatQueueEvent {
             session: session.to_owned(),
             queue,
@@ -105,6 +119,13 @@ impl ChatHost for AppChatHost {
     }
 
     fn take(&self, session: &str, message: Outgoing) -> Option<Outgoing> {
+        if WorktreeTarget::is_ssh_key(&message.worktree) {
+            if let Err(error) = send_to_host(&self.0, session, message, None) {
+                let message = error.to_string();
+                relay(&self.0, session, ChatEvent::Failed { message });
+            }
+            return None;
+        }
         let Some(channel) = channel_turns::channel_of(session) else {
             return Some(message);
         };
@@ -112,7 +133,41 @@ impl ChatHost for AppChatHost {
         None
     }
 
+    fn elsewhere(&self, session: &str, order: WorkerOrder) -> Option<Result<(), String>> {
+        let action = match order {
+            WorkerOrder::Start {
+                message,
+                instructions,
+            } => {
+                if !WorktreeTarget::is_ssh_key(&message.worktree) {
+                    return None;
+                }
+                let sent = send_to_host(&self.0, session, message, Some(instructions.to_owned()));
+                return Some(sent.map_err(|error| error.to_string()));
+            }
+            // A worker that is there is in its turn, which its agent would refuse here too.
+            WorkerOrder::FollowUp(_) => {
+                return match runs_own_on_host(&self.0, session) {
+                    Ok(true) => Some(Err(ChatError::Busy.to_string())),
+                    Ok(false) => None,
+                    Err(error) => Some(Err(error.to_string())),
+                };
+            }
+            WorkerOrder::End => ChatAction::End,
+        };
+        match runs_own_on_host(&self.0, session) {
+            Ok(true) => Some(
+                forward(&self.0, session, action)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            ),
+            Ok(false) => None,
+            Err(error) => Some(Err(error.to_string())),
+        }
+    }
+
     fn worker_started(&self, started: WorkerStarted) {
+        host_workers::anchor(&self.0, &started.parent, &started.session);
         if let Err(error) = ChatWorkerStarted(started).emit(&self.0) {
             log::error!("could not show a worker: {error}");
         }
@@ -140,6 +195,339 @@ impl ChatHost for AppChatHost {
     }
 }
 
+/// Where a conversation runs when it is on an SSH host: the connection and the folder there.
+fn on_host(app: &AppHandle, worktree: &str) -> Result<Option<(Arc<Endpoint>, String)>, AppError> {
+    if !WorktreeTarget::is_ssh_key(worktree) {
+        return Ok(None);
+    }
+    match WorktreeTarget::for_app(app, worktree).map_err(AppError::TaskFailed)? {
+        WorktreeTarget::Remote(_, workspace, endpoint) => {
+            Ok(Some((endpoint, workspace.checkout.path.clone())))
+        }
+        WorktreeTarget::Local(_) => Err(AppError::WorktreeNotFound(worktree.to_owned())),
+    }
+}
+
+/// A worker of this computer's conversations whose agent runs on a host, as a conversation of its
+/// own there. A worker a host's conversation started lives inside that one instead.
+fn runs_own_on_host(app: &AppHandle, session: &str) -> Result<bool, AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let on_ssh = |id: &str| -> Result<bool, AppError> {
+        let position = history.position(id)?;
+        Ok(position.is_some_and(|(worktree, _)| WorktreeTarget::is_ssh_key(&worktree)))
+    };
+    let Some((parent, _)) = history.database().chat_parent(session)? else {
+        return Ok(false);
+    };
+    Ok(on_ssh(session)? && !on_ssh(&parent)?)
+}
+
+fn send_to_host(
+    app: &AppHandle,
+    session: &str,
+    message: Outgoing,
+    instructions: Option<String>,
+) -> Result<(), AppError> {
+    let (endpoint, path) = on_host(app, &message.worktree)?
+        .ok_or_else(|| AppError::WorktreeNotFound(message.worktree.clone()))?;
+    let history = app.state::<Arc<ChatHistory>>();
+    let seq = history.position(session)?.map_or(0, |(_, seq)| seq);
+    history.set_position(session, seq, true)?;
+    let action = ChatAction::Send {
+        worktree: path,
+        agent: message.agent,
+        orchestration: app
+            .state::<Arc<ConfigStore>>()
+            .config()
+            .orchestration
+            .enabled,
+        text: without_plan_command(message.text, message.choice.mode),
+        choice: message.choice,
+        resume: history.agent_session(session)?,
+        images: message.images,
+        instructions,
+    };
+    keep_and_send(
+        app,
+        session,
+        &message.worktree,
+        &endpoint,
+        seq,
+        None,
+        action,
+    )
+}
+
+/// Saved before it goes, so closing the app with the host away does not lose it.
+fn keep_and_send(
+    app: &AppHandle,
+    session: &str,
+    worktree: &str,
+    endpoint: &Arc<Endpoint>,
+    seq: u64,
+    target: Option<String>,
+    action: ChatAction,
+) -> Result<(), AppError> {
+    let command = ChatCommand {
+        id: uuid::Uuid::new_v4(),
+        target,
+        action,
+    };
+    let saved =
+        serde_json::to_string(&command).map_err(|error| AppError::TaskFailed(error.to_string()))?;
+    app.state::<Arc<ChatHistory>>().database().keep_outgoing(
+        &command.id.to_string(),
+        session,
+        worktree,
+        &saved,
+    )?;
+    app.state::<Arc<RemoteChats>>()
+        .command(session, endpoint, seq, command);
+    Ok(())
+}
+
+/// Sends `action` to the host of a saved conversation; false when it runs on this computer.
+fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    // A worker a host started lives with the conversation that started it.
+    let parent = match history.database().chat_parent(session)? {
+        Some((id, _)) if !runs_own_on_host(app, session)? => Some(id),
+        _ => None,
+    };
+    let owner = parent.as_deref().unwrap_or(session);
+    let Some((worktree, seq)) = history.position(owner)? else {
+        return Ok(false);
+    };
+    let Some((endpoint, _)) = on_host(app, &worktree)? else {
+        return Ok(false);
+    };
+    let target = parent.is_some().then(|| session.to_owned());
+    keep_and_send(app, owner, &worktree, &endpoint, seq, target, action)?;
+    Ok(true)
+}
+
+/// A member left the team: the folders its workers' conversations have on a host go. What was
+/// said stays here, and a later message starts the folder again.
+pub fn close_member_on_host(app: &AppHandle, member: &str) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let close = || -> Result<(), AppError> {
+        for worker in history.database().member_chats(member)? {
+            if runs_own_on_host(app, &worker)? {
+                forward(app, &worker, ChatAction::Close)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = close() {
+        log::info!("could not close a member's workers on their host: {error}");
+    }
+}
+
+/// Lists a conversation a host started on its own and follows it from its first record.
+pub fn follow_triggered(app: &AppHandle, session: &str, worktree: &str) -> Result<(), String> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let database = history.database();
+    match database.chat_position(session).map_err(|e| e.to_string())? {
+        // Taken already, and followed again at the next launch while its turn runs.
+        Some((known, _)) if known == worktree => return Ok(()),
+        Some(_) => return Err("That conversation is another's.".to_owned()),
+        None => {}
+    }
+    let (endpoint, _) = on_host(app, worktree)
+        .map_err(|e| e.to_string())?
+        .ok_or("That is not a folder of a host.")?;
+    database
+        .start_chat(session, worktree, chat_history::now() / 1000)
+        // Marked running, so closing the app before its first record does not drop it.
+        .and_then(|()| database.set_chat_position(session, 0, true))
+        .map_err(|e| e.to_string())?;
+    app.state::<Arc<RemoteChats>>().watch(session, &endpoint, 0);
+    if let Err(error) = (ChatStarted {
+        session: session.to_owned(),
+    })
+    .emit(app)
+    {
+        log::error!("could not list a triggered conversation: {error}");
+    }
+    Ok(())
+}
+
+/// Takes up the turns that were running on hosts when the app last closed.
+pub fn resume_remote(app: &AppHandle) {
+    let busy = match app.state::<Arc<ChatHistory>>().busy_remote() {
+        Ok(busy) => busy,
+        Err(error) => return log::error!("could not read the remote chats: {error}"),
+    };
+    for (session, worktree, seq) in busy {
+        match on_host(app, &worktree) {
+            Ok(Some((endpoint, _))) => {
+                // Its report is still owed.
+                if runs_own_on_host(app, &session).unwrap_or(false) {
+                    app.state::<Arc<WorkerRuns>>().open(&session);
+                }
+                // So what the person sends now waits for this turn.
+                relay(app, &session, ChatEvent::TurnStarted);
+                app.state::<Arc<RemoteChats>>()
+                    .watch(&session, &endpoint, seq);
+            }
+            Ok(None) => {}
+            Err(error) => log::info!("a remote chat is not reachable: {error}"),
+        }
+    }
+    resend(app);
+}
+
+/// Hands the hosts what they had not confirmed; each applies a command once, by its id.
+fn resend(app: &AppHandle) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let kept = match history.database().outgoing() {
+        Ok(kept) => kept,
+        Err(error) => return log::error!("could not read what was left to send: {error}"),
+    };
+    for (session, worktree, command) in kept {
+        let Ok(command) = serde_json::from_str::<ChatCommand>(&command) else {
+            log::error!("a saved command cannot be read");
+            continue;
+        };
+        match on_host(app, &worktree) {
+            Ok(Some((endpoint, _))) => {
+                // A closed conversation has no row left: anything of it is read and ignored.
+                let seq = history
+                    .position(&session)
+                    .ok()
+                    .flatten()
+                    .map_or(0, |(_, seq)| seq);
+                app.state::<Arc<RemoteChats>>()
+                    .command(&session, &endpoint, seq, command);
+            }
+            Ok(None) => {}
+            Err(error) => log::info!("a remote chat is not reachable: {error}"),
+        }
+    }
+}
+
+/// A worker a conversation on a host started: kept here like a local one.
+fn keep_host_worker(
+    app: &AppHandle,
+    parent: &str,
+    worker: lynx_server::protocol::WorkerStarted,
+) -> Result<(), AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let Some((worktree, _)) = history.position(parent)? else {
+        return Ok(());
+    };
+    let at = chat_history::now();
+    history.sent(&NewChatMessage {
+        chat: &worker.session,
+        worktree: &worktree,
+        agent: &worker.agent,
+        model: worker.model.as_deref(),
+        effort: worker.effort.as_deref(),
+        mode: history.mode(parent)?,
+        text: &worker.text,
+        images: &[],
+        at,
+    })?;
+    history.worker_started(parent, &worker.session, &worker.member, &worker.role)?;
+    let started = WorkerStarted {
+        parent: parent.to_owned(),
+        session: worker.session,
+        member: worker.member,
+        role: worker.role,
+        agent: worker.agent,
+        worktree,
+        model: worker.model,
+        text: worker.text,
+        at: at as f64,
+    };
+    if let Err(error) = ChatWorkerStarted(started).emit(app) {
+        log::error!("could not show a worker: {error}");
+    }
+    Ok(())
+}
+
+/// What a host told a conversation of its workers, already on its way to the agent there.
+fn keep_host_report(app: &AppHandle, session: &str, text: &str) -> Result<(), AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let (worktree, agent, model, effort) = report_launch(
+        history.database(),
+        &app.state::<Arc<ChatSessions>>(),
+        session,
+    )?;
+    history.sent(&NewChatMessage {
+        chat: session,
+        worktree: &worktree,
+        agent: agent.name(),
+        model: model.as_deref(),
+        effort: effort.as_deref(),
+        mode: history.mode(session)?,
+        text,
+        images: &[],
+        at: chat_history::now(),
+    })?;
+    dispatcher(app).announce_queue(
+        session,
+        Some(PromptText {
+            text: text.to_owned(),
+            images: Vec::new(),
+        }),
+    );
+    Ok(())
+}
+
+/// One record of a conversation that runs on a host.
+pub fn relay_remote(app: &AppHandle, session: &str, record: HostRecord) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let seq = record.seq;
+    if let Some(id) = record.accepted
+        && let Err(error) = history.database().drop_outgoing(&id.to_string())
+    {
+        log::error!("could not forget a delivered command: {error}");
+    }
+    let save = |busy: bool| {
+        if let Err(error) = history.set_position(session, seq, busy) {
+            log::error!("could not save a chat's position: {error}");
+        }
+    };
+    if let Some(worker) = record.started {
+        if let Err(error) = keep_host_worker(app, session, *worker) {
+            log::error!("could not keep a worker of a host: {error}");
+        }
+        return save(true);
+    }
+    if let Some(text) = record.report {
+        if let Err(error) = keep_host_report(app, session, &text) {
+            log::error!("could not keep the reports of a host's workers: {error}");
+        }
+        return save(true);
+    }
+    let target = record.worker.as_deref().unwrap_or(session);
+    if let Some(id) = &record.agent_session
+        && let Err(error) = history.keep_agent_session(target, id)
+    {
+        log::error!("could not save the agent's session: {error}");
+    }
+    if record.ended {
+        return save(false);
+    }
+    let Some(event) = record.event else {
+        return;
+    };
+    // Streaming text is not a place to resume from: its start is only in memory until the block ends.
+    let position = match &event {
+        ChatEvent::Message { .. } | ChatEvent::Thought { .. } => None,
+        ChatEvent::TurnEnded { .. } | ChatEvent::Failed { .. } | ChatEvent::Closed => {
+            // A worker that ends still has its report to hand to the conversation.
+            Some(record.worker.is_some())
+        }
+        _ => Some(true),
+    };
+    relay(app, target, event);
+    if let Some(busy) = position {
+        save(busy);
+    }
+}
+
 /// Keeps what an agent said, then tells the screen.
 pub fn relay(app: &AppHandle, session: &str, event: ChatEvent) {
     dispatcher(app).relay(session, event);
@@ -153,6 +541,11 @@ pub fn submit(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(), 
 /// `submit` for who cannot wait while the agent starts.
 pub fn enqueue(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(), AppError> {
     Ok(dispatcher(app).enqueue(session, message)?)
+}
+
+/// Says again what waits for a conversation.
+pub fn announce_queue(app: &AppHandle, session: &str) {
+    dispatcher(app).announce_queue(session, None);
 }
 
 /// Queues what workers reported, with the agent and model the conversation already uses.
@@ -198,7 +591,12 @@ pub async fn chat_send(
     // A bot's conversation runs where its profile says, which is no worktree.
     let bot = session.starts_with("bot:");
     let channel = channel_turns::channel_of(&session).map(str::to_owned);
-    if !bot && channel.is_none() {
+    // A host's folder is checked when the message is handed to it.
+    if !bot
+        && channel.is_none()
+        && host_bots::route(&session).is_none()
+        && !WorktreeTarget::is_ssh_key(&worktree)
+    {
         workspace.resolve_worktree(&worktree)?;
     }
     check_images(&images)?;
@@ -235,19 +633,15 @@ pub async fn chat_send(
                 text: message.text,
                 images: message.images,
                 capture: app.state::<Arc<ConfigStore>>().config().bots.memory.capture,
-                setup: lynx_server::bot_rpc::HostSetup {
-                    orchestration: app
-                        .state::<Arc<ConfigStore>>()
-                        .config()
-                        .orchestration
-                        .enabled,
-                    projects: app
-                        .state::<Arc<crate::remote::RemoteState>>()
-                        .projects_on(&host)
-                        .map_err(AppError::TaskFailed)?,
-                },
+                setup: host_bridge::host_setup(&app, &host).map_err(AppError::TaskFailed)?,
             };
-            return host_bots::act(&app, &host, &session, request);
+            let failed = AppError::TaskFailed;
+            if let Some(request) =
+                host_bridge::hold_message(&app, &host, &message_session, request).map_err(failed)?
+            {
+                host_bridge::send_message(&app, &host, &session, request).map_err(failed)?;
+            }
+            return Ok(());
         }
         if let Some(id) = channel {
             channel_turns::import(&app, &id)?;
@@ -276,6 +670,9 @@ pub async fn chat_send(
 #[specta::specta]
 pub async fn chat_unqueue(app: AppHandle, session: String, message: u32) -> Result<(), IpcError> {
     run_blocking(move || {
+        if host_bridge::unhold(&app, &session, message) {
+            return Ok(());
+        }
         if let Some((host, session)) = host_bots::route(&session) {
             let request = BotRequest::Unqueue {
                 session: session.clone(),
@@ -326,10 +723,20 @@ pub async fn chat_pick_attachments(
             .file()
             .blocking_pick_files()
             .unwrap_or_default();
-        Ok::<_, AppError>(attachments(
+        let mut found = attachments(
             Path::new(&worktree),
             picked.into_iter().filter_map(|file| file.into_path().ok()),
-        ))
+        );
+        if WorktreeTarget::is_ssh_key(&worktree) {
+            upload(&app, &worktree, &mut found.files)?;
+        } else if let Some((host, _)) = host_bots::route(&worktree) {
+            // A host's conversation gives its own name here, having no folder on this computer.
+            for file in &mut found.files {
+                let text = read_attachment(file)?;
+                *file = host_bots::call(&app, &host, BotRequest::Upload { text })?;
+            }
+        }
+        Ok::<_, AppError>(found)
     })
     .await
 }
@@ -346,6 +753,22 @@ fn attachments(worktree: &Path, picked: impl Iterator<Item = PathBuf>) -> ChatAt
         }
     }
     found
+}
+
+/// Puts the picked files on the host, where the agent can read them.
+// shortcut: text only, up to the prompt file's limit, and the name is lost; upload bytes if
+// people attach other files to remote chats.
+fn upload(app: &AppHandle, worktree: &str, files: &mut [String]) -> Result<(), AppError> {
+    let target = WorktreeTarget::for_app(app, worktree).map_err(AppError::TaskFailed)?;
+    for file in files {
+        *file = target.prepare_agent_prompt(&read_attachment(file)?)?;
+    }
+    Ok(())
+}
+
+fn read_attachment(file: &str) -> Result<String, AppError> {
+    fs::read_to_string(file)
+        .map_err(|error| AppError::TaskFailed(format!("could not read an attachment: {error}")))
 }
 
 fn image_of(path: &Path) -> Option<PromptImage> {
@@ -392,9 +815,22 @@ fn clipboard_image(_app: &AppHandle) -> Option<PromptImage> {
 /// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
 #[tauri::command]
 #[specta::specta]
-pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError> {
+pub async fn chat_models(
+    app: AppHandle,
+    agent: ChatAgent,
+    worktree: Option<String>,
+) -> Result<Vec<ModelOption>, IpcError> {
     run_blocking(move || {
-        Ok::<_, AppError>(chat_models::list(agent).unwrap_or_else(|error| {
+        let listed = match worktree.filter(|path| WorktreeTarget::is_ssh_key(path)) {
+            // What an SSH worktree's host offers, not what this computer does.
+            Some(path) => match WorktreeTarget::for_app(&app, &path) {
+                Ok(WorktreeTarget::Remote(host, ..)) => chat_models::list_on(agent, &host.alias),
+                Ok(WorktreeTarget::Local(_)) => Err("That is not an SSH worktree.".to_owned()),
+                Err(error) => Err(error),
+            },
+            None => chat_models::list(agent),
+        };
+        Ok::<_, AppError>(listed.unwrap_or_else(|error| {
             log::info!("no model list for the chat: {error}");
             Vec::new()
         }))
@@ -423,8 +859,23 @@ pub async fn chat_answer(
     }
     let sessions = Arc::clone(&sessions);
     let (session, permission) = asking(&channels, session, permission)?;
+    if let Some((host, session)) = host_bridge::member_route(&session) {
+        let request = BotRequest::Answer {
+            session: session.clone(),
+            permission,
+            choice,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     workers.resumed(&session);
     run_blocking(move || {
+        let action = ChatAction::Answer {
+            permission,
+            choice: choice.clone(),
+        };
+        if forward(&app, &session, action)? {
+            return Ok(());
+        }
         sessions
             .answer(&session, permission, choice)
             .map_err(|error| AppError::Chat(error.into()))
@@ -454,8 +905,23 @@ pub async fn chat_reply(
     }
     let sessions = Arc::clone(&sessions);
     let (session, question) = asking(&channels, session, question)?;
+    if let Some((host, session)) = host_bridge::member_route(&session) {
+        let request = BotRequest::Reply {
+            session: session.clone(),
+            question,
+            answers,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     workers.resumed(&session);
     run_blocking(move || {
+        let action = ChatAction::Reply {
+            question,
+            answers: answers.clone(),
+        };
+        if forward(&app, &session, action)? {
+            return Ok(());
+        }
         sessions
             .reply(&session, question, answers)
             .map_err(|error| AppError::Chat(error.into()))
@@ -477,6 +943,9 @@ pub async fn chat_cancel(
                 session: session.clone(),
             };
             return host_bots::act(&app, &host, &session, request);
+        }
+        if forward(&app, &session, ChatAction::Cancel)? {
+            return Ok(());
         }
         if let Some(id) = channel_turns::channel_of(&session) {
             return channel_turns::stop(&app, id).map_err(|error| AppError::Chat(error.into()));
@@ -502,12 +971,23 @@ fn asking(channels: &ChannelRuns, session: String, card: u32) -> Result<(String,
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_worker_stop(
+    app: AppHandle,
     session: String,
     member: String,
     orchestration: State<'_, Arc<Orchestration>>,
+    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
     let orchestration = Arc::clone(&orchestration);
+    let history = Arc::clone(&history);
     run_blocking(move || {
+        // A worker kept here under a host's bot runs here: its conversation names no host.
+        let here = history
+            .worker_of(&session, &member)?
+            .is_some_and(|(worker, _)| !worker.contains('@'));
+        let route = host_bridge::member_route(&session).or_else(|| host_bots::route(&session));
+        if let Some((host, session)) = route.filter(|_| !here) {
+            return host_workers::stop(&app, &host, &session, member);
+        }
         orchestration
             .stop_worker(&session, &member)
             .map_err(AppError::from)
@@ -550,6 +1030,16 @@ pub async fn chat_close(
     run_blocking(move || {
         for worker in history.workers(&session)? {
             worker_runs::stop(&app, &worker);
+            // One that runs on a host has a conversation of its own to remove there.
+            if runs_own_on_host(&app, &worker)?
+                && let Err(error) = forward(&app, &worker, ChatAction::Close)
+            {
+                log::info!("could not close a worker on its host: {error}");
+            }
+        }
+        // A host that no longer exists has nothing to close.
+        if let Err(error) = forward(&app, &session, ChatAction::Close) {
+            log::info!("could not close a chat on its host: {error}");
         }
         sessions.close(&session);
         app.state::<Arc<ChatQueue>>().forget(&session);

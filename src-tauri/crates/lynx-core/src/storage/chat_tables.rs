@@ -517,6 +517,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_chat_usage(&self, chat: &str, usage: &ContextUsage) -> Result<(), DatabaseError> {
+        let data = serde_json::to_string(usage)
+            .map_err(|error| DatabaseError::InvalidData(error.to_string()))?;
+        self.lock().execute(
+            "UPDATE chats SET usage = ?2 WHERE id = ?1",
+            params![chat, data],
+        )?;
+        Ok(())
+    }
+
     pub fn set_chat_title(&self, chat: &str, title: &str) -> Result<(), DatabaseError> {
         self.lock()
             .execute("UPDATE chats SET title = ?2 WHERE id = ?1", [chat, title])?;
@@ -722,9 +732,10 @@ impl Database {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT id, worktree, agent, title, started_at, model, effort, mode, parent, member, role,
-                 archived, usage,
+                 archived,
                  COALESCE((SELECT MAX(COALESCE(ended_at, created_at)) / 1000 FROM chat_messages
-                           WHERE chat_id = chats.id), started_at)
+                           WHERE chat_id = chats.id), started_at),
+                 usage
              FROM chats WHERE id NOT LIKE 'bot:%' AND id NOT LIKE 'channel:%' ORDER BY started_at, rowid",
         )?;
         let mut queued = queued(&connection)?;
@@ -745,9 +756,9 @@ impl Database {
                 member: row.get(9)?,
                 role: row.get(10)?,
                 archived: row.get(11)?,
-                updated_at: row.get(13)?,
+                updated_at: row.get(12)?,
                 usage: row
-                    .get::<_, Option<String>>(12)?
+                    .get::<_, Option<String>>(13)?
                     .and_then(|data| serde_json::from_str(&data).ok()),
             })
         })?;
@@ -867,16 +878,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn set_chat_usage(&self, chat: &str, usage: &ContextUsage) -> Result<(), DatabaseError> {
-        let data = serde_json::to_string(usage)
-            .map_err(|error| DatabaseError::InvalidData(error.to_string()))?;
-        self.lock().execute(
-            "UPDATE chats SET usage = ?2 WHERE id = ?1",
-            params![chat, data],
-        )?;
-        Ok(())
-    }
-
     /// Deletes a conversation and those of its workers.
     pub fn delete_chat(&self, chat: &str) -> Result<(), DatabaseError> {
         let connection = self.lock();
@@ -916,6 +917,15 @@ impl Database {
             .optional()?)
     }
 
+    /// Every worker conversation a member had, in any conversation.
+    pub fn member_chats(&self, member: &str) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement =
+            connection.prepare("SELECT id FROM chats WHERE member = ?1 AND parent IS NOT NULL")?;
+        let found = statement.query_map([member], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// The agent and model of the latest worker conversation a member had.
     pub fn chat_member_launch(
         &self,
@@ -939,6 +949,70 @@ impl Database {
         Ok(found.collect::<Result<_, _>>()?)
     }
 
+    /// The worktree of a saved conversation and the last record taken from its host.
+    pub fn chat_position(&self, chat: &str) -> Result<Option<(String, u64)>, DatabaseError> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT worktree, remote_seq FROM chats WHERE id = ?1",
+                [chat],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.unsigned_abs())),
+            )
+            .optional()?)
+    }
+
+    pub fn set_chat_position(&self, chat: &str, seq: u64, busy: bool) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE chats SET remote_seq = ?2, remote_busy = ?3 WHERE id = ?1",
+            params![chat, i64::try_from(seq).unwrap_or(i64::MAX), busy],
+        )?;
+        Ok(())
+    }
+
+    pub fn keep_outgoing(
+        &self,
+        id: &str,
+        chat: &str,
+        worktree: &str,
+        command: &str,
+    ) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT OR IGNORE INTO chat_outbox (id, chat_id, worktree, command) VALUES (?1, ?2, ?3, ?4)",
+            params![id, chat, worktree, command],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_outgoing(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock()
+            .execute("DELETE FROM chat_outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// What no host has confirmed yet, oldest first, as `(chat, worktree, command)`.
+    pub fn outgoing(&self) -> Result<Vec<(String, String, String)>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT chat_id, worktree, command FROM chat_outbox ORDER BY rowid")?;
+        let found = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// Conversations whose turn was running on a host, as `(id, worktree, last record)`.
+    pub fn busy_remote_chats(&self) -> Result<Vec<(String, String, u64)>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT id, worktree, remote_seq FROM chats WHERE remote_busy = 1")?;
+        let found = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, i64>(2)?.unsigned_abs(),
+            ))
+        })?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     pub fn chat_mode(&self, chat: &str) -> Result<Option<ChatMode>, DatabaseError> {
         let name = self
             .lock()
@@ -959,6 +1033,7 @@ fn queued(connection: &Connection) -> Result<HashMap<String, Vec<QueuedMessage>>
     while let Some(row) = rows.next()? {
         if let Ok(message) = serde_json::from_str::<Outgoing>(&row.get::<_, String>(2)?) {
             found.entry(row.get(0)?).or_default().push(QueuedMessage {
+                held: false,
                 id: row.get(1)?,
                 text: message.text,
                 images: message.images,
@@ -1005,6 +1080,27 @@ fn merged(last: ToolActivity, next: ToolActivity) -> ToolActivity {
 #[cfg(test)]
 mod tests {
     use crate::storage::{Database, NewChatMessage};
+
+    #[test]
+    fn what_was_not_delivered_is_kept_in_order_past_its_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("app.db");
+        let database = Database::open(&path).unwrap();
+        database.keep_outgoing("b", "chat", "host", "send").unwrap();
+        database
+            .keep_outgoing("a", "chat", "host", "close")
+            .unwrap();
+        database.delete_chat("chat").unwrap();
+        drop(database);
+        let database = Database::open(&path).unwrap();
+        let kept = |database: &Database| {
+            let rows = database.outgoing().unwrap();
+            rows.into_iter().map(|row| row.2).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&database), ["send", "close"]);
+        database.drop_outgoing("b").unwrap();
+        assert_eq!(kept(&database), ["close"]);
+    }
 
     #[test]
     fn an_archived_conversation_is_kept_until_something_is_said_in_it() {

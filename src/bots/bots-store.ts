@@ -2,6 +2,7 @@ import { REACHABLE_PROVIDERS, type BotProvider } from "@/bots/bot-colors";
 import { createElement } from "react";
 import { copy } from "@/ui-copy";
 import { pairOf } from "@/chat/chat-transcript";
+import { toast } from "sonner";
 import { create } from "zustand";
 
 import {
@@ -205,10 +206,17 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     // Their sidebar lines came with the answer.
     useBotPreviewStore.getState().invalidate("");
     // What waits on a host is read, so it reaches the Inbox.
-    for (const session of waiting) {
-      const [, bot, thread] = session.split(":");
-      if (bot && thread) void useChatStore.getState().openBot(bot, thread);
-    }
+    await get().loadChannels();
+    const opening = waiting.map((session) => {
+      const [kind, id, thread] = session.split(":");
+      if (kind === "channel") return useChatStore.getState().openChannel(id);
+      if (id && thread) return useChatStore.getState().openBot(id, thread);
+    });
+    // A conversation's history is what says who its workers are.
+    await Promise.all(opening);
+    for (const session of waiting)
+      if (session.startsWith("worker-"))
+        void useChatStore.getState().read(session);
   },
 
   async loadChannels() {
@@ -294,7 +302,18 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   },
 
   async move(id, host) {
-    const moved = await unwrap(commands.botsMove(id, host));
+    const { id: moved, lostTriggers } = await unwrap(
+      commands.botsMove(id, host),
+    );
+    if (lostTriggers.length > 0) {
+      const text = copy.bots.details.move;
+      // Stays until read: the triggers are gone from where they were.
+      toast.warning(text.lostTitle, {
+        description: text.lostBody(lostTriggers.join(", ")),
+        duration: Infinity,
+        closeButton: true,
+      });
+    }
     if (moved === id) return;
     useBotChatStore.getState().forgetBot(id);
     useChatStore.getState().forget(`bot:${id}:`);

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_dispatch::{ChatHost, PromptText};
+use lynx_core::chat::chat_history::shown_in;
 use lynx_core::chat::chat_queue::{Outgoing, QueuedMessage};
 use lynx_core::chat::worker_runs::{self, WorkerStarted};
 use lynx_core::orchestration::service::Orchestration;
@@ -24,6 +25,8 @@ struct Live {
     background: Vec<String>,
     /// The workers at work for this conversation, as (session, role).
     workers: Vec<(String, String)>,
+    /// The conversation that started it, when it is a worker.
+    parent: Option<String>,
     /// The block of text still streaming: history saves it only when it ends.
     partial: Option<ChatEvent>,
     /// Permissions and questions nobody answered. They never expire.
@@ -48,7 +51,11 @@ pub(super) struct HostLog {
     state: Mutex<State>,
     changed: Condvar,
     pub(super) orchestration: OnceLock<Arc<Orchestration>>,
+    pub(super) channels: OnceLock<Take>,
 }
+
+/// Answers a queued message itself, or gives it back.
+type Take = Box<dyn Fn(&str, Outgoing) -> Option<Outgoing> + Send + Sync>;
 
 impl Default for HostLog {
     fn default() -> Self {
@@ -61,6 +68,7 @@ impl Default for HostLog {
             }),
             changed: Condvar::new(),
             orchestration: OnceLock::new(),
+            channels: OnceLock::new(),
         }
     }
 }
@@ -71,14 +79,12 @@ impl HostLog {
     }
 
     fn push(&self, state: &mut State, session: &str, update: HostUpdate) {
-        // shortcut: the desktop has no screen for a host's workers, so only their busy state is kept.
-        if session.starts_with(worker_runs::PREFIX) {
-            return;
-        }
+        let parent = state.live.get(session).and_then(|live| live.parent.clone());
         state.seq += 1;
         state.kept.push_back(HostEvent {
             seq: state.seq,
             session: session.to_owned(),
+            parent,
             update,
         });
         while state.kept.len() > KEPT {
@@ -149,6 +155,12 @@ impl HostLog {
         }
     }
 
+    /// Says something waits for the desktop in the bridge.
+    pub(super) fn bridge(&self, session: &str) {
+        let mut state = self.state();
+        self.push(&mut state, session, HostUpdate::Bridge);
+    }
+
     pub(super) fn answered(&self, session: &str, asked: u32) {
         if let Some(live) = self.state().live.get_mut(session) {
             live.asked.retain(|event| {
@@ -157,13 +169,40 @@ impl HostLog {
         }
     }
 
+    /// The conversations with something to answer; a worker's counts as its conversation's.
     pub(super) fn waiting(&self, prefix: &str) -> Vec<String> {
-        self.state()
+        let mut waiting: Vec<String> = self
+            .state()
             .live
             .iter()
-            .filter(|(session, live)| session.starts_with(prefix) && !live.asked.is_empty())
+            .filter(|(_, live)| !live.asked.is_empty())
+            .map(|(session, live)| live.parent.as_ref().unwrap_or(session))
+            .filter(|session| session.starts_with(prefix))
+            .cloned()
+            .collect();
+        waiting.sort();
+        waiting.dedup();
+        waiting
+    }
+
+    /// Keeps a worker's events going to `parent`, also after the daemon started again.
+    pub(super) fn adopt(&self, worker: &str, parent: &str) {
+        let mut state = self.state();
+        state.live.entry(worker.to_owned()).or_default().parent = Some(parent.to_owned());
+    }
+
+    /// The workers with something to answer, of the conversations beginning with `prefix`.
+    pub(super) fn asking_workers(&self, prefix: &str) -> Vec<String> {
+        let state = self.state();
+        let mut workers: Vec<String> = state
+            .live
+            .iter()
+            .filter(|(_, live)| !live.asked.is_empty())
+            .filter(|(_, live)| live.parent.as_ref().is_some_and(|p| p.starts_with(prefix)))
             .map(|(session, _)| session.clone())
-            .collect()
+            .collect();
+        workers.sort();
+        workers
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -252,19 +291,32 @@ impl ChatHost for HostLog {
         Some(event)
     }
 
-    fn take(&self, _session: &str, message: Outgoing) -> Option<Outgoing> {
-        Some(message)
+    fn take(&self, session: &str, message: Outgoing) -> Option<Outgoing> {
+        match self.channels.get() {
+            Some(take) => take(session, message),
+            None => Some(message),
+        }
     }
 
     fn worker_started(&self, started: WorkerStarted) {
         let mut state = self.state();
-        let live = state.live.entry(started.parent.clone()).or_default();
+        // A channel member's workers show as busy in its channel.
+        let parent = shown_in(&started.parent);
+        let worker = state.live.entry(started.session.clone()).or_default();
+        worker.parent = Some(parent.clone());
+        worker.busy = true;
+        let live = state.live.entry(parent.clone()).or_default();
         live.workers
             .retain(|(session, _)| *session != started.session);
-        live.workers.push((started.session, started.role));
+        live.workers
+            .push((started.session.clone(), started.role.clone()));
         let tasks = live.tasks();
+        let update = HostUpdate::Worker {
+            started: Box::new(started),
+        };
+        self.push(&mut state, &parent, update);
         let event = ChatEvent::Background { tasks };
-        self.push(&mut state, &started.parent, HostUpdate::Event { event });
+        self.push(&mut state, &parent, HostUpdate::Event { event });
     }
 
     fn report(&self, session: &str, failed: bool, summary: &str) -> Result<(), String> {

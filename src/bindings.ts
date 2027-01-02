@@ -11,7 +11,7 @@ export const commands = {
 	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string, images: PromptImage[]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text, images })),
 	chatUnqueue: (session: string, message: number) => typedError<null, IpcError>(__TAURI_INVOKE("chat_unqueue", { session, message })),
 	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
-	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
+	chatModels: (agent: ChatAgent, worktree: string | null) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent, worktree })),
 	chatAnswer: (session: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { session, permission, choice })),
 	/**  The person's picks for a question: for each of its parts, in the order asked. */
 	chatReply: (session: string, question: number, answers: string[][]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_reply", { session, question, answers })),
@@ -30,15 +30,37 @@ export const commands = {
 	chatArchive: (session: string, archived: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("chat_archive", { session, archived })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
+	remoteSshHosts: () => typedError<SshHost[], string>(__TAURI_INVOKE("remote_ssh_hosts")),
+	remoteSshAliasDraft: (target: string) => typedError<SshAliasDraft, string>(__TAURI_INVOKE("remote_ssh_alias_draft", { target })),
+	remoteSshAliasAdd: (target: string) => typedError<string, string>(__TAURI_INVOKE("remote_ssh_alias_add", { target })),
+	remoteMachineCheck: (alias: string) => typedError<MachineCheck, string>(__TAURI_INVOKE("remote_machine_check", { alias })),
+	remoteMachineTrust: (alias: string, fingerprint: string) => typedError<null, string>(__TAURI_INVOKE("remote_machine_trust", { alias, fingerprint })),
+	/**  One visible terminal at a time per machine; closing it is `remote_terminal_close`. */
+	remoteMachineTerminal: (alias: string, task: MachineTask, cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_machine_terminal", { alias, task, cols, rows, onOutput })),
+	remoteAccountsLocal: () => typedError<Account[], string>(__TAURI_INVOKE("remote_accounts_local")),
+	/**  Copies only the accounts named; returns those that did not make it. */
+	remoteAccountsCopy: (alias: string, copies: AccountCopy[]) => typedError<Account[], string>(__TAURI_INVOKE("remote_accounts_copy", { alias, copies })),
+	remoteHostSessions: (id: string) => typedError<HostSession[], string>(__TAURI_INVOKE("remote_host_sessions", { id })),
+	/**  Ends the host's terminals, so their daemon gives way to this build's, and connects again. */
+	remoteHostServerUpdate: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_server_update", { id })),
+	remoteHostSessionStop: (id: string, session: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_session_stop", { id, session })),
+	remoteHostFolders: (alias: string, path: string) => typedError<HostFolders, string>(__TAURI_INVOKE("remote_host_folders", { alias, path })),
+	/**  The URL a local project would be cloned from on a machine; local changes never travel. */
+	remoteRepoOrigin: (repoId: string) => typedError<string | null, string>(__TAURI_INVOKE("remote_repo_origin", { repoId })),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
 	remoteHostSave: (id: string | null, label: string, alias: string, serverDirectory: string | null) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias, serverDirectory })),
-	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
+	/**
+	 *  Forgets a machine. Its copied accounts are deleted first; with `stop`, what runs there ends.
+	 *  `force` removes it even when the machine cannot be reached. Files there are never deleted.
+	 */
+	remoteHostRemove: (id: string, stop: boolean, force: boolean) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id, stop, force })),
 	remoteHostProbe: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_probe", { id })),
 	remoteHostSetupCheck: (alias: string) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_check", { alias })),
 	remoteHostSetupInstall: (alias: string, packages: HostSetupPackage[]) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_install", { alias, packages })),
 	remoteHostSetupOpenInstall: (alias: string, packages: HostSetupPackage[], cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_host_setup_open_install", { alias, packages, cols, rows, onOutput })),
 	remoteCheckouts: () => typedError<RemoteWorkspace[], string>(__TAURI_INVOKE("remote_checkouts")),
 	remoteProjectImport: (hostId: string, path: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_import", { hostId, path, scopeId })),
+	remoteProjectCreate: (hostId: string, parent: string, name: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_create", { hostId, parent, name, scopeId })),
 	remoteProjectClone: (hostId: string, url: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_clone", { hostId, url, scopeId })),
 	remoteCreateProjectWorktree: (repoId: string, hostId: string, base: string, branch: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_create_project_worktree", { repoId, hostId, base, branch })),
 	remotePreviewStart: (hostId: string, remotePort: number) => typedError<RemotePreview, string>(__TAURI_INVOKE("remote_preview_start", { hostId, remotePort })),
@@ -72,7 +94,7 @@ export const commands = {
 	/**  Every bot in the bots folder, by name. */
 	botsList: () => typedError<BotSummary[], IpcError>(__TAURI_INVOKE("bots_list")),
 	/**  Loads the current provider's own catalog without sending a chat message. */
-	botsModels: (provider: string) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider })),
+	botsModels: (provider: string, host: string | null) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider, host })),
 	/**  Reads the sidebar previews without opening or creating any threads. */
 	botsMessagePreviews: () => typedError<BotMessagePreview[], IpcError>(__TAURI_INVOKE("bots_message_previews")),
 	/**
@@ -84,7 +106,7 @@ export const commands = {
 	botsCreateOnHost: (host: string, bot: NewBot) => typedError<BotSummary, IpcError>(__TAURI_INVOKE("bots_create_on_host", { host, bot })),
 	/**  Asks each host with bots what they are now; answers with the conversations waiting on the person. */
 	botsSyncHosts: () => typedError<string[], IpcError>(__TAURI_INVOKE("bots_sync_hosts")),
-	botsMove: (id: string, host: string | null) => typedError<string, IpcError>(__TAURI_INVOKE("bots_move", { id, host })),
+	botsMove: (id: string, host: string | null) => typedError<BotMoved, IpcError>(__TAURI_INVOKE("bots_move", { id, host })),
 	/**  Whether a move of the bot was left unfinished. */
 	botsMoveState: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_move_state", { id })),
 	/**  Makes a bot from the form. Its folder and files are written before the answer comes back. */
@@ -125,6 +147,14 @@ export const commands = {
 	botsDeleteImpact: (id: string) => typedError<DeleteImpact, IpcError>(__TAURI_INVOKE("bots_delete_impact", { id })),
 	/**  The projects in which the person let a bot read and coordinate workers. */
 	botsGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_grants", { id })),
+	/**  What a host's bot asked the person for and they have not decided. */
+	botsHostAsks: (id: string) => typedError<HostAsk[], IpcError>(__TAURI_INVOKE("bots_host_asks", { id })),
+	botsHostDecide: (id: string, ask: string, approve: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("bots_host_decide", { id, ask, approve })),
+	/**  The projects of this computer a host's bot was let into. */
+	botsDesktopGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_desktop_grants", { id })),
+	botsRevokeDesktopAccess: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_desktop_access", { id, repoId })),
+	/**  Registers a host bot's worker folder as a checkout of this window, so its changes open here. */
+	botsHostWorktree: (id: string, path: string) => typedError<string, IpcError>(__TAURI_INVOKE("bots_host_worktree", { id, path })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
@@ -432,10 +462,18 @@ export const commands = {
 	 *  engine of the same version is installed again.
 	 */
 	browserEngineInstall: (force: boolean) => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_install", { force })),
+	/**  Null for a worktree of this computer. */
+	browserHostEngine: (worktreePath: string) => typedError<{
+	host: string,
+	status: EngineStatus,
+} | null, IpcError>(__TAURI_INVOKE("browser_host_engine", { worktreePath })),
+	/**  Installs the engine on the host of a worktree; progress comes as `BrowserEngineProgress`. */
+	browserHostEngineInstall: (worktreePath: string, force: boolean) => typedError<HostEngine, IpcError>(__TAURI_INVOKE("browser_host_engine_install", { worktreePath, force })),
 	browserEngineRemove: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_remove")),
 	listRepos: () => typedError<Repo[], IpcError>(__TAURI_INVOKE("list_repos")),
 	addRepo: (path: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path, folderId })),
 	createProject: (parentPath: string, name: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("create_project", { parentPath, name, folderId })),
+	cloneProject: (parentPath: string, url: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("clone_project", { parentPath, url, folderId })),
 	removeRepo: (repoId: string) => typedError<null, IpcError>(__TAURI_INVOKE("remove_repo", { repoId })),
 	sidebarIconsGet: (kind: SidebarIconKind, ids: string[]) => typedError<{ [key in string]: string }, IpcError>(__TAURI_INVOKE("sidebar_icons_get", { kind, ids })),
 	sidebarIconSave: (kind: SidebarIconKind, id: string, data: string | null) => typedError<string | null, IpcError>(__TAURI_INVOKE("sidebar_icon_save", { kind, id, data })),
@@ -753,6 +791,7 @@ export const events = {
 	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
 	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
 	remoteChatReset: makeEvent<RemoteChatReset>("remote-chat-reset"),
+	remoteChatWorkers: makeEvent<RemoteChatWorkers>("remote-chat-workers"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
 	terminalClosed: makeEvent<TerminalClosed>("terminal-closed"),
 	terminalCreated: makeEvent<TerminalCreated>("terminal-created"),
@@ -801,6 +840,14 @@ export type AccessRequest_Serialize = {
 /**  Where an access request stands. A request is answered once: pending becomes approved or denied. */
 export type AccessState = "pending" | "approved" | "denied";
 
+export type Account = "claude" | "codex" | "github" | "opencode";
+
+export type AccountCopy = {
+	account: Account,
+	/**  Only for Claude Code: what `claude setup-token` printed. */
+	token: string | null,
+};
+
 export type ActivityKind = "read" | "search" | "edit" | "command" | "worker" | "review" | "tool";
 
 export type ActivityOutcome = "running" | "finished" | "failed" | "stopped" | "interrupted";
@@ -846,6 +893,12 @@ export type AgentEntry = {
 	 *  offers it in the new-terminal menu.
 	 */
 	hooks: HookInstallStatus,
+};
+
+export type AgentState = {
+	agent: MachineAgent,
+	installed: boolean,
+	signedIn: boolean,
 };
 
 /**
@@ -977,6 +1030,7 @@ export type BotHomeTopic = {
 	title: string,
 };
 
+/**  What a test of a saved server found. */
 export type BotMcpProbe = { status: "connected"; tools: string[] } | { status: "failed"; message: string };
 
 export type BotMcpReview = {
@@ -1011,6 +1065,12 @@ export type BotModelCatalog = {
 	models: ModelOption[],
 	state: ModelCatalogState,
 	detail: string | null,
+};
+
+/**  Where the bot is now, and the triggers that machine could not make again. */
+export type BotMoved = {
+	id: string,
+	lostTriggers: string[],
 };
 
 /**  A private conversation between bots reached its limit, or may go on again. */
@@ -2144,7 +2204,51 @@ export type HookInstallStatus = {
 	detail: string | null,
 };
 
+/**  A bot's request for access to a project of this host, waiting for the person. */
+export type HostAsk = {
+	id: string,
+	/**  The conversation it was made in, which goes on once the person approves. */
+	session: string,
+	projectId: string,
+	projectName: string,
+	reason: string,
+	/**  Of a project of the desktop, which decides it: the host never sets it. */
+	desktop?: boolean,
+	/**  A `bot_configure` proposal instead of a project, with what its card shows. */
+	items?: string[],
+	configuration?: ConfigurationChange | null,
+	/**  A review the desktop prepared; the desktop shows its own copy and is who posts it. */
+	githubReview?: PreparedGitHubReview | null,
+};
+
+/**  The engine of the machine a worktree is on, when that is not this computer. */
+export type HostEngine = {
+	host: string,
+	status: EngineStatus,
+};
+
+export type HostFolder = {
+	name: string,
+	git: boolean,
+};
+
+export type HostFolders = {
+	path: string,
+	git: boolean,
+	folders: HostFolder[],
+};
+
 export type HostGrantChange = "allow" | "allowTask" | "revoke" | "revokeTask";
+
+export type HostSession = {
+	/**  The terminal session id the desktop knows it by. */
+	id: string,
+	cwd: string,
+	pid: number,
+	/**  Of the session's process and all it started. */
+	memoryMib: number,
+	cpuPercent: number | null,
+};
 
 export type HostSetupManager = "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk";
 
@@ -2259,6 +2363,33 @@ export type LiveCredentials = {
 export type LynxBotsConfig = {
 	enabled: boolean,
 };
+
+export type MachineAgent = "claude" | "codex" | "opencode";
+
+export type MachineCheck = {
+	ssh: SshState,
+	/**  What OpenSSH or the check said when something failed. */
+	detail: string | null,
+	/**  `SHA256:… (ED25519)` of a host not yet trusted. */
+	fingerprint: string | null,
+	tools: HostSetupReport | null,
+	agents: AgentState[],
+	ghSignedIn: boolean,
+	health: MachineHealth | null,
+};
+
+export type MachineHealth = {
+	/**  Free and total disk where the account lives, and available and total memory. */
+	diskFreeMib: number,
+	diskMib: number,
+	memoryFreeMib: number,
+	memoryMib: number,
+	/**  The host's terminals still run on the server of an earlier Lynx. */
+	serverOutdated: boolean,
+};
+
+/**  What the person asked a terminal to do on the machine. */
+export type MachineTask = { kind: "copyKey" } | { kind: "install"; agent: MachineAgent } | { kind: "signIn"; agent: MachineAgent } | { kind: "signInGithub" };
 
 export type ManagedBotSkill = {
 	name: string,
@@ -2603,11 +2734,18 @@ export type QueuedMessage = {
 	id: number,
 	text: string,
 	images: PromptImage[],
+	/**  Waits on this computer for its machine to answer, not for the turn to end. */
+	held?: boolean,
 };
 
 /**  What happened to a host's conversation can no longer be replayed: the screen reads it again. */
 export type RemoteChatReset = {
 	session: string,
+};
+
+/**  The workers a host's conversation has, sent along when it is read. */
+export type RemoteChatWorkers = {
+	workers: ChatRecord[],
 };
 
 export type RemoteCheckout = {
@@ -2766,6 +2904,22 @@ export type ServerRule = {
 };
 
 export type SidebarIconKind = "project" | "host" | "workspace";
+
+export type SshAliasDraft = {
+	alias: string,
+	/**  Exactly what is appended to the config. */
+	block: string,
+};
+
+/**  A machine the config names, with what its own block says of it. */
+export type SshHost = {
+	alias: string,
+	hostname: string | null,
+	user: string | null,
+	port: number | null,
+};
+
+export type SshState = "ready" | "unknownHost" | "changedKey" | "noKey" | "unreachable";
 
 /**
  *  Where a pause stands. The stages a page id cannot survive (a closed tab, a new engine run, a lost

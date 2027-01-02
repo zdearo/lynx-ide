@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -13,7 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use super::bot_connections::{self, ConnectionAction, ConnectionKind};
 use super::bot_folder::{BotFolder, valid_id};
+use super::bot_triggers::{BotTriggers, TriggerConfig, TriggerRequest};
+use super::channel;
+use super::mcp_policy::{rules_from_json, rules_to_json};
+use super::mcp_policy_store::{self, McpPolicyStore};
 use crate::private_file;
 use crate::storage::{Database, PackedChat};
 
@@ -23,18 +28,20 @@ const CHUNK: usize = 1024 * 1024;
 const LIMIT: u64 = 200 * 1024 * 1024;
 const MARKER: &str = "moving.json";
 const ARRIVED: &str = "moved-in.json";
-/// Never leaves the machine: MCP secrets, run files and the owner mark of triggers.
+/// The triggers the last move to here could not make again.
+const LOST: &str = "moved-lost.json";
+/// Never leaves the machine: the person's keys, run files and the owner mark of triggers.
 /// The old engine's threads stay too: they were copied into the conversations before the move.
 const LEFT_BEHIND: [&str; 9] = [
     ".agents",
     ".codex-home",
     ".opencode-config",
-    "mcp.json",
     "secrets.json",
     ".run",
     "bot-incarnation",
     "threads",
     "main-thread",
+    LOST,
 ];
 
 /// One change at a time, so a commit and a give up cannot cross.
@@ -73,6 +80,10 @@ pub enum MoveRequest {
     /// Destination: the bot this transfer made, if it did.
     Received {
         transfer: String,
+    },
+    /// Destination: the triggers of the bot `id` it could not make again.
+    Lost {
+        id: String,
     },
     /// Destination: the bot it made, or else a promise that it never will.
     Settle {
@@ -122,6 +133,27 @@ struct Package {
     bot: String,
     files: Vec<PackedFile>,
     chats: Vec<PackedChat>,
+    /// The channels whose only member is this bot.
+    #[serde(default)]
+    channels: Vec<PackedChannel>,
+    /// The approval rules of its MCP servers.
+    #[serde(default)]
+    rules: serde_json::Map<String, Value>,
+    #[serde(default)]
+    triggers: Vec<PackedTrigger>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PackedChannel {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PackedTrigger {
+    kind: ConnectionKind,
+    repo: String,
+    config: TriggerConfig,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -143,6 +175,7 @@ pub fn moving(bot_dir: &Path) -> Option<Moving> {
 pub struct BotMoves<'a> {
     pub bots: &'a Path,
     pub database: &'a Database,
+    pub triggers: Option<&'a Arc<BotTriggers>>,
 }
 
 impl BotMoves<'_> {
@@ -175,6 +208,15 @@ impl BotMoves<'_> {
             }
             MoveRequest::Commit { transfer, sha256 } => json!(self.commit(&transfer, &sha256)?),
             MoveRequest::Received { transfer } => json!(self.received(&transfer)?),
+            MoveRequest::Lost { id } => {
+                let folder = BotFolder::existing(self.bots, &id)
+                    .map_err(|_| MoveError::Refused("This bot is not here."))?;
+                let lost: Vec<String> = fs::read(folder.dir().join(LOST))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+                json!(lost)
+            }
             MoveRequest::Settle { transfer } => {
                 let made = self.received(&transfer)?;
                 if made.is_none() {
@@ -224,6 +266,136 @@ impl BotMoves<'_> {
         Ok(ids)
     }
 
+    fn rules(&self) -> McpPolicyStore {
+        McpPolicyStore::new(self.beside(mcp_policy_store::FILE_NAME))
+    }
+
+    /// The bot's channels, which go with it. One it shares with other bots cannot.
+    fn channels(&self, id: &str) -> Result<Vec<PackedChannel>, MoveError> {
+        let channels = channel::list(&self.beside("channels")).map_err(io::Error::other)?;
+        let mine = channels
+            .into_iter()
+            .filter(|channel| channel.members.iter().any(|member| member == id));
+        mine.map(|channel| {
+            if channel.members.len() > 1 {
+                return Err(MoveError::Refused(
+                    "Remove the bot from the channels it shares before moving it.",
+                ));
+            }
+            Ok(PackedChannel {
+                id: channel.id,
+                name: channel.name,
+            })
+        })
+        .collect()
+    }
+
+    /// The bot's triggers, each with the sender its connection listens to.
+    fn triggers(&self, id: &str) -> Result<Vec<PackedTrigger>, MoveError> {
+        let Some(triggers) = self.triggers else {
+            return Ok(Vec::new());
+        };
+        let rules = triggers
+            .handle(id, TriggerRequest::List)
+            .map_err(|refused| MoveError::Refused(refused.0))?;
+        let connections = bot_connections::manage(
+            triggers.connections(),
+            triggers,
+            self.bots,
+            id,
+            ConnectionAction::List,
+        )
+        .map_err(|refused| MoveError::Refused(refused.0))?
+        .connections;
+        Ok(rules
+            .configs()
+            .filter_map(|config| {
+                let source = connections.iter().find(|row| row.id == config.source_id)?;
+                Some(PackedTrigger {
+                    kind: source.kind,
+                    repo: source.repo.clone(),
+                    config: config.clone(),
+                })
+            })
+            .collect())
+    }
+
+    /// Makes the triggers again, off: the address and secret of a webhook belong to a machine, so
+    /// the sender has to be pointed here before they are turned on.
+    /// One this machine cannot connect (a GitHub events trigger on a computer, which needs a
+    /// grant the new bot does not have) is left out and returned, for the person to be told.
+    fn restore_triggers(&self, id: &str, packed: &[PackedTrigger]) -> Vec<String> {
+        let names = || packed.iter().map(|one| one.config.name.clone()).collect();
+        let Some(triggers) = self.triggers else {
+            return names();
+        };
+        let mut lost = Vec::new();
+        let mut sources: Vec<(&str, String)> = Vec::new();
+        for trigger in packed {
+            let old = trigger.config.source_id.as_str();
+            let known = sources.iter().find(|(from, _)| *from == old);
+            let made = match known {
+                Some((_, made)) => Ok(made.clone()),
+                None => self.connect(triggers, id, trigger),
+            };
+            let saved = made.and_then(|made| {
+                if !sources.iter().any(|(from, _)| *from == old) {
+                    sources.push((old, made.clone()));
+                }
+                let mut config = trigger.config.clone();
+                config.source_id = made;
+                let request = TriggerRequest::Save {
+                    id: None,
+                    config: Box::new(config),
+                };
+                triggers.handle(id, request).map_err(|refused| refused.0)
+            });
+            if let Err(reason) = saved {
+                log::warn!("a trigger of {id} did not move: {reason}");
+                lost.push(trigger.config.name.clone());
+            }
+        }
+        lost
+    }
+
+    fn connect(
+        &self,
+        triggers: &Arc<BotTriggers>,
+        id: &str,
+        trigger: &PackedTrigger,
+    ) -> Result<String, &'static str> {
+        let list = |request| {
+            bot_connections::manage(triggers.connections(), triggers, self.bots, id, request)
+                .map_err(|refused| refused.0)
+        };
+        let before = list(ConnectionAction::List)?.connections;
+        list(ConnectionAction::Create {
+            kind: trigger.kind,
+            repo: trigger.repo.clone(),
+            repository_id: trigger.repo.clone(),
+            public_origin: String::new(),
+        })?;
+        list(ConnectionAction::List)?
+            .connections
+            .into_iter()
+            .find(|row| before.iter().all(|old| old.id != row.id))
+            .map(|row| row.id)
+            .ok_or("The webhook was not created.")
+    }
+
+    /// Drops what would still wake a bot that left.
+    fn forget_triggers(&self, id: &str) {
+        let Some(triggers) = self.triggers else {
+            return;
+        };
+        if let Ok(view) = triggers.handle(id, TriggerRequest::List) {
+            let ids: Vec<String> = view.ids().map(str::to_owned).collect();
+            for rule in ids {
+                let _ = triggers.handle(id, TriggerRequest::Remove { id: rule });
+            }
+        }
+    }
+
     fn pack(&self, id: &str, to: &str) -> Result<Packed, MoveError> {
         let folder = BotFolder::existing(self.bots, id)
             .map_err(|_| MoveError::Refused("This bot is not here."))?;
@@ -236,12 +408,15 @@ impl BotMoves<'_> {
             }
             None => uuid::Uuid::new_v4().simple().to_string(),
         };
-        let provider = folder.settings().ok().map(|settings| settings.provider);
-        if provider.as_deref() != Some("claude") {
-            return Err(MoveError::Refused("Only a Claude bot can be moved."));
-        }
         let queued = self.database.queued_chat_messages()?;
-        let conversations = self.conversations(id)?;
+        let mut conversations = self.conversations(id)?;
+        let channels = self.channels(id)?;
+        conversations.extend(
+            channels
+                .iter()
+                .map(|channel| format!("channel:{}", channel.id)),
+        );
+        let rules = self.rules().rules_of(id).map_err(io::Error::other)?;
         if conversations.iter().any(|chat| queued.contains_key(chat)) {
             return Err(MoveError::Refused(
                 "Messages are still waiting to be sent to this bot.",
@@ -259,6 +434,12 @@ impl BotMoves<'_> {
             bot: id.to_owned(),
             files,
             chats,
+            channels,
+            rules: match rules_to_json(&rules) {
+                Value::Object(rules) => rules,
+                _ => Default::default(),
+            },
+            triggers: self.triggers(id)?,
         })?;
         if package.len() as u64 > LIMIT {
             return Err(MoveError::Refused(
@@ -332,10 +513,14 @@ impl BotMoves<'_> {
         let prefix = format!("bot:{id}:");
         if package.version != 1
             || !valid_id(&id)
-            || !package
-                .chats
-                .iter()
-                .all(|chat| chat.id.starts_with(&prefix))
+            || !package.channels.iter().all(|channel| valid_id(&channel.id))
+            || !package.chats.iter().all(|chat| {
+                chat.id.starts_with(&prefix)
+                    || package
+                        .channels
+                        .iter()
+                        .any(|channel| chat.id == format!("channel:{}", channel.id))
+            })
         {
             return Err(MoveError::Refused("That bot's package is not valid."));
         }
@@ -345,6 +530,18 @@ impl BotMoves<'_> {
                 "A bot with the same name already lives there.",
             ));
         }
+        let channels = self.beside("channels");
+        if package
+            .channels
+            .iter()
+            .any(|channel| channels.join(&channel.id).exists())
+        {
+            return Err(MoveError::Refused(
+                "A channel with the same name already lives there.",
+            ));
+        }
+        let rules = rules_from_json(&package.rules)
+            .ok_or(MoveError::Refused("That bot's package is not valid."))?;
         let staging = self.file(transfer, "folder")?;
         if staging.exists() {
             fs::remove_dir_all(&staging)?;
@@ -358,9 +555,28 @@ impl BotMoves<'_> {
             .map_err(io::Error::other)?;
         let worktree = destination.display().to_string();
         self.database.replace_chats(&worktree, &package.chats)?;
+        let store = self.rules();
+        for (server, protection) in rules {
+            store
+                .set_protection(&id, &server, protection)
+                .map_err(io::Error::other)?;
+        }
         // The bot exists from here on.
         fs::create_dir_all(self.bots)?;
         fs::rename(&staging, &destination)?;
+        for packed in &package.channels {
+            let made = channel::NewChannel {
+                name: packed.name.clone(),
+                members: vec![id.clone()],
+            };
+            channel::restore(&channels, self.bots, &packed.id, made).map_err(io::Error::other)?;
+        }
+        let lost = self.restore_triggers(&id, &package.triggers);
+        // A file from an earlier move must not be read as this one's.
+        let _ = fs::remove_file(destination.join(LOST));
+        if !lost.is_empty() {
+            private_file::write(&destination.join(LOST), &serde_json::to_vec(&lost)?)?;
+        }
         private_file::write(&self.file(transfer, "received")?, id.as_bytes())?;
         let _ = fs::remove_file(self.file(transfer, "in")?);
         Ok(id)
@@ -379,9 +595,21 @@ impl BotMoves<'_> {
             }
             fs::create_dir_all(&kept)?;
             fs::copy(&out, kept.join("conversations.json"))?;
+            self.forget_triggers(id);
             fs::rename(&folder, kept.join("bot"))?;
         }
-        self.database.delete_chats(&self.conversations(id)?)?;
+        let mut gone = self.conversations(id)?;
+        // From the package: the channels are found by a member that has just left.
+        let sent: Option<Package> = fs::read(kept.join("conversations.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        for packed in sent.iter().flat_map(|package| &package.channels) {
+            gone.push(format!("channel:{}", packed.id));
+            if valid_id(&packed.id) {
+                let _ = channel::delete(&self.beside("channels"), &packed.id);
+            }
+        }
+        self.database.delete_chats(&gone)?;
         let _ = fs::remove_file(out);
         Ok(())
     }

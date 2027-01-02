@@ -7,6 +7,7 @@ import {
   type BotDetail,
   type BotFace,
 } from "@/bindings";
+import { BotAccess } from "@/bots/BotAccess";
 import { useAvatarLibraryStore } from "@/bots/avatar-library-store";
 import { AvatarStudio } from "@/bots/studio/AvatarStudio";
 import { EMPTY_FACE, faceLook } from "@/bots/bot-face";
@@ -21,7 +22,6 @@ import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotDefaultProject } from "@/bots/BotDefaultProject";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
-import { HostWebhooks } from "@/bots/HostWebhooks";
 import { BotMoveSection } from "@/bots/BotMoveSection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
 import { ChannelDetails } from "@/bots/ChannelDetails";
@@ -469,7 +469,7 @@ function BotDetails({
             <DialogDescription>{text.usageHint}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            {hostLabel === null && !builtin && (
+            {!builtin && (
               <EnginePicker
                 value={provider}
                 onChange={(next) => {
@@ -481,6 +481,7 @@ function BotDetails({
             )}
             <BotModelPicker
               provider={provider}
+              host={detail.id.split("@")[1]}
               value={model}
               onChange={setModel}
             />
@@ -529,14 +530,13 @@ function BotDetails({
       </Dialog>
 
       <BotMemorySection botId={detail.id} />
-      {detail.provider === "claude" && !builtin && (
+      {!builtin && (
         <BotMoveSection
           botId={detail.id}
           name={detail.name}
           disabled={answering}
         />
       )}
-      {hostLabel !== null && <HostWebhooks botId={detail.id} />}
       {!builtin && (
         <div data-bot-trigger-entry>
           <BotConfigRow
@@ -546,17 +546,15 @@ function BotDetails({
           />
         </div>
       )}
-      {hostLabel === null && (
-        <>
-          <BotSkillsSection botId={detail.id} />
-          <BotDefaultProject key={detail.id} botId={detail.id} />
-          <BotMcpSection botId={detail.id} />
-          {REACHABLE_PROVIDERS.includes(detail.provider as BotProvider) && (
-            <BotSecretsSection botId={detail.id} />
-          )}
-          {!builtin && <BotPermissions botId={detail.id} />}
-        </>
+      <BotSkillsSection botId={detail.id} />
+      <BotDefaultProject key={detail.id} botId={detail.id} />
+      {/* A host's bot is let into projects one at a time, whatever answers it. */}
+      {hostLabel !== null && <BotAccess botId={detail.id} />}
+      <BotMcpSection botId={detail.id} />
+      {REACHABLE_PROVIDERS.includes(detail.provider as BotProvider) && (
+        <BotSecretsSection botId={detail.id} />
       )}
+      {!builtin && <BotPermissions botId={detail.id} />}
 
       {!builtin && (
         <div className="mt-auto grid gap-2 border-t border-border pt-4">
@@ -581,7 +579,7 @@ function BotDetails({
             <AlertDialogDescription>
               {hostLabel === null ? text.deleteBody : text.hostDeleteBody}
             </AlertDialogDescription>
-            {hostLabel === null && <BotDeleteImpact botId={detail.id} />}
+            <BotDeleteImpact botId={detail.id} />
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{text.cancel}</AlertDialogCancel>

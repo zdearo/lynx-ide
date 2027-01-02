@@ -8,6 +8,7 @@ use tauri_specta::Event;
 
 use crate::browser::BrowserService;
 use crate::changes::turn_changes::TurnChanges;
+use crate::chat::chat_commands;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::member_queries::QueryView;
 use crate::orchestration::service::Orchestration;
@@ -132,6 +133,7 @@ pub async fn team_dismiss_member(
     let browser = app
         .try_state::<Arc<BrowserService>>()
         .map(|state| Arc::clone(state.inner()));
+    let app_handle = app.clone();
     change(&app, move || {
         // Forget the browser session while the member is still in the database, so shares given
         // to the member are removed by both its session and its id; it also works after removal.
@@ -152,6 +154,7 @@ pub async fn team_dismiss_member(
         if let Some(session) = &session {
             let _ = terminals.close_and_announce(session);
         }
+        chat_commands::close_member_on_host(&app_handle, &member_id);
         Ok(session)
     })
     .await

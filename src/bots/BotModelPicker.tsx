@@ -18,17 +18,20 @@ const modelKey = (id: string) => `model:${id}`;
 /** Shows provider-verified models and preserves a saved ID even if the provider no longer lists it. */
 export function BotModelPicker({
   provider,
+  host,
   value,
   onChange,
 }: {
   provider: BotProvider;
+  /** The SSH host whose CLI answers, for a bot that lives there. */
+  host?: string;
   value: string;
   onChange: (model: string) => void;
 }) {
   const text = copy.bots.modelCatalog;
   const engine = copy.bots.wizard.engine;
   const id = useId();
-  const { catalog, reload } = useBotModelCatalog(provider);
+  const { catalog, reload } = useBotModelCatalog(provider, host);
   const models = catalog.state === "ready" ? catalog.models : [];
   const selected = models.find((model) => model.id === value);
   const kept = value !== "" && !selected;

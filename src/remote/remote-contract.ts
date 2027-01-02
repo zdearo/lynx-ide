@@ -36,7 +36,7 @@ export interface RemoteApi {
     directory?: string,
     id?: string,
   ): Promise<Host>;
-  removeHost(id: string): Promise<unknown>;
+  removeHost(id: string, stop: boolean, force: boolean): Promise<unknown>;
   probeHost(id: string): Promise<unknown>;
   checkouts(): Promise<Checkout[]>;
   startPreview(hostId: string, port: number): Promise<Preview>;

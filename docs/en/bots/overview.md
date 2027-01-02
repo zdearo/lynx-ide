@@ -92,23 +92,41 @@ Triggers of a ChatGPT or OpenCode bot only report what arrived, with no tools.
 
 ## A bot on an SSH host
 
-With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the Claude Code installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**.
+With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the chosen engine (Claude Code, Codex or OpenCode), installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**. Its requests are also answered in the **Inbox** detail, and an attached text file is copied to the host.
 
-A bot on a host has several conversations (the **Conversations** button, as on a local bot), automatic memory (following this computer's setting) and editable settings: name, description, instructions, model, team and memory. It always uses the host's Claude. The list shows the last message of each one.
+If the bot's machine does not answer, what you write waits in that conversation's queue as **Waiting for its machine** and goes out by itself when it is back, also after closing Lynx; **×** gives it up. The turn of one of its bots in a channel kept here waits the same way.
+
+A bot on a host has several conversations (the **Conversations** button, as on a local bot), automatic memory (following this computer's setting) and editable settings: name, description, instructions, model, team and memory. The engine and the model come from what the host has installed. The list shows the last message of each one.
 
 Bots created from another computer show up once this one connects to the same host.
 
-**Workers on the host.** Ask for a change and the bot delegates it to a Claude Code worker on that machine, in a separate worktree or in the project's checkout, and answers when the report arrives, even with Lynx closed. The projects are the ones you registered on that host (the app sends them with each message), and **Settings, Orchestration** on this computer must be on. The worker runs without asking for confirmation; a question from it is answered automatically with "nobody can answer". The screen does not show a host's workers yet: the conversation only says which ones run in the background. Ask the bot to follow one; **Stop** stops the conversation's workers, and so does deleting the conversation or the bot. New worktrees live in `~/.lynx-server/bots/worktrees`.
+**Workers on the host.** Ask for a change and the bot delegates it to a Claude Code, Codex or OpenCode worker on that machine, in a separate worktree or in the project's checkout, and answers when the report arrives, even with Lynx closed. The projects are the ones you registered on that host (the app sends them with each message), and **Settings, Orchestration** on this computer must be on. Its workers show in the conversation as those of a bot on this computer do, with their steps, their result and a button that stops only that one; a question or permission of theirs reaches you, on the card and in the Inbox. The bot's **Work** tab lists what each one is doing and its reports. **Stop** stops the conversation's workers, and so does deleting the conversation or the bot. New worktrees live in `~/.lynx-server/bots/worktrees`.
 
-For now a bot on a host has no Codex or OpenCode workers, background commands (`bot_start_command`), access requests, channels, Work, Files, Connections, Browser, image sending by the bot, skills, MCP servers or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+**Skills and MCP on the host.** The bot's settings have **Skills** and **MCP** as a local bot's do. You pick a skill folder on this computer, review it and it is copied to the host. An MCP server's secrets travel only over SSH and stay on the host in a file only your account reads; the server's command has to exist on the host, and the server is tested there. Under **Permissions**, approval rules make the bot ask before calling protected tools, and the request shows in the chat and in the **Inbox**.
+
+**Projects on the host.** Before delegating into a project or attaching its files, the bot asks for access to it; the card shows in the conversation and, once approved, the bot goes on by itself. You take access back in the bot's settings, under **Projects**. With access, it can also attach to the chat a PNG that already exists in the project (up to 4 MiB).
+
+The Lynx bot of this computer sees the bots of every machine, creates bots and channels on a host and proposes changes to them, with the card here.
+
+**Configuration.** Like a local bot, it reads its own settings, adjusts its instructions and profile without widening its access, and proposes skills, MCP servers or a new bot on the same host. The proposal shows as a card in the conversation and only takes effect once you approve it.
+
+**Background commands.** The bot can leave a command running on the host, such as a development server, and stop it later. The command goes on with Lynx closed and, when it ends, the bot gets the end of its output and answers in the same conversation. As in a chat on this computer, no pattern needs to be allowed. Commands do not get the bot's keys.
+
+**Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
+
+**Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. A PR review the bot proposes shows as a card in the conversation and is posted only when you click, with the account on this computer.
+
+For now a bot on a host has no notices while Lynx is closed. Triggers work, changing code included (see [Triggers](triggers.md)).
 
 ### Moving a bot
 
-In a Claude bot's settings, **Where it lives** moves it between this computer and a host, or between hosts. The bot has to be stopped, out of channels and with its triggers off. Its folder, memory and conversations travel; the source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: MCP servers and their secrets (set them up again), project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
+In a bot's settings, **Where it lives** moves a bot of any engine between this computer and a host, or between hosts. The bot has to be stopped and out of channels it shares with other bots. Its folder, memory, conversations, MCP servers (secrets included, over SSH only) with their approval rules, the channels it is alone in and its triggers travel. Triggers arrive off with a new webhook address: point the sender at it before turning them on; a GitHub events trigger coming to this computer has to be set up again, and Lynx tells you which stayed behind. The source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: keys, project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
 
 ## Channels
 
 A channel is a conversation between you and a few bots. Whoever you mention with `@` answers; with no mention, Lynx chooses. Each answer shows the bot's name and avatar, and a bot can hand the turn on by mentioning another. **Stop** ends the whole queue. Older history is copied on first opening, and the original files stay as they are. Channels do not take images.
+
+A channel can also hold [bots of an SSH host](#a-bot-on-an-ssh-host). When they all live on the same machine, the channel and its conversation stay there and go on with Lynx closed. A channel that mixes machines, or bots of this computer with host bots, stays on this computer: host bots answer from their machine, and the channel only moves while Lynx is open and the host is reachable. With **Jev** on, its key goes to the host over SSH along with the message and is kept in a file only your account reads; the next message you send with Jev off removes it.
 
 ## Messages between bots
 
@@ -116,7 +134,7 @@ The bots on this computer can call on each other and talk privately, one pair at
 
 Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
 
-After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files, and bots on an SSH host do not take part yet.
+After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files. Bots on different machines write to each other too: this computer carries the message across and keeps the conversation. With Lynx closed, what a host bot sends to another machine waits on its host and is delivered when you open Lynx. If the receiving machine is out of reach, the message waits on this computer and is sent when it is back.
 
 ## Memory
 
@@ -131,4 +149,4 @@ Editing and resending a message, branching from it and searching inside the conv
 - [Permissions](./permissions.md)
 - [Projects](./projects.md)
 
-**Keys.** Under **Keys**, in the bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on this computer, the bot gets them as environment variables, and the screen only shows the names.
+**Keys.** Under **Keys**, in the bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on the bot's machine (this computer, or the host, where they go over SSH), the bot gets them as environment variables, and the screen only shows the names.

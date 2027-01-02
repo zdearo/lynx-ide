@@ -2,11 +2,14 @@ import { useEffect } from "react";
 import {
   CircleNotchIcon,
   HashIcon,
+  DesktopTowerIcon,
   PushPinSlashIcon,
   QuestionIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
+import { botHostId } from "@/remote/worktree-key";
+import { useRemoteStore } from "@/remote/remote-ipc";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotsStore } from "@/bots/bots-store";
@@ -158,6 +161,9 @@ function Square({
   onNavigate?: () => void;
 }) {
   const channel = color === undefined;
+  const host = useRemoteStore(
+    (state) => state.hosts.find((entry) => entry.id === botHostId(id))?.label,
+  );
   const current = useHomeBotsStore((state) => state.open);
   const selected = useBotsStore(
     (state) => (channel ? state.selectedChannelId : state.selectedId) === id,
@@ -194,7 +200,7 @@ function Square({
           aria-label={name}
           aria-describedby={state ? statusId : undefined}
           aria-current={current && selected ? "true" : undefined}
-          title={name}
+          title={[name, host].filter(Boolean).join(" · ")}
           onClick={() => {
             if (!channel) return openBot(id, onNavigate);
             useHomeBotsStore.getState().showChannel(id);
@@ -216,6 +222,13 @@ function Square({
             <LiveBotAvatar name={name} seed={id} color={color} size="xl" />
           )}
           <span className="w-full truncate text-center text-meta">{name}</span>
+          {/* Only a mark fits: the name of the machine is in the tooltip. */}
+          {host && (
+            <DesktopTowerIcon
+              aria-label={host}
+              className="absolute top-1.5 left-1.5 size-3 text-muted-foreground"
+            />
+          )}
           {/* In the corner, clear of the face. */}
           {state && (
             <span

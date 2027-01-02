@@ -14,15 +14,18 @@ interface CatalogSnapshot {
 }
 
 /** An open picker owns its lookup. Nothing is cached across providers. */
-export function useBotModelCatalog(provider: BotProvider) {
+export function useBotModelCatalog(provider: BotProvider, host?: string) {
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<CatalogSnapshot | null>(null);
-  const request = useMemo(() => ({ provider, revision }), [provider, revision]);
+  const request = useMemo(
+    () => ({ provider, host, revision }),
+    [provider, host, revision],
+  );
 
   useEffect(() => {
     if (!REACHABLE_PROVIDERS.includes(request.provider)) return;
     let current = true;
-    unwrap(commands.botsModels(request.provider))
+    unwrap(commands.botsModels(request.provider, request.host ?? null))
       .then((catalog) => {
         if (current) setSnapshot({ request, catalog });
       })

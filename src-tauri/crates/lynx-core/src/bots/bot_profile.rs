@@ -87,13 +87,7 @@ pub fn launch(
     }
     let folder = BotFolder::open(bots_dir, session.bot())?;
     let settings = folder.settings()?;
-    // The stored name of the OpenAI bots is the product's; they run on Codex.
-    let agent = match settings.provider.as_str() {
-        "claude" => ChatAgent::Claude,
-        "chatgpt" => ChatAgent::Codex,
-        "opencode" => ChatAgent::Opencode,
-        _ => return Err(ProfileError::Provider),
-    };
+    let agent = agent_of(&settings.provider).ok_or(ProfileError::Provider)?;
     let dir = folder.dir();
     // Its text and skills are this build's, not what an older one left on disk.
     let instructions = if lynx_bot::is_lynx(session.bot()) {
@@ -180,6 +174,16 @@ pub fn launch(
         }),
         open,
     })
+}
+
+/// The CLI a bot's provider runs on. The OpenAI bots keep the product's name and run on Codex.
+pub fn agent_of(provider: &str) -> Option<ChatAgent> {
+    match provider {
+        "claude" => Some(ChatAgent::Claude),
+        "chatgpt" => Some(ChatAgent::Codex),
+        "opencode" => Some(ChatAgent::Opencode),
+        _ => None,
+    }
 }
 
 /// `claude` over its stream protocol, and what identifies its configuration.

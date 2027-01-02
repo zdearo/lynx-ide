@@ -2881,15 +2881,14 @@ await session("?mock=empty", 1000, 700, async (p) => {
   await p.getByRole("dialog", { name: "Add project" }).waitFor();
   const chooser = p.getByRole("dialog", { name: "Add project" });
   check(
-    "Add project offers browsing an existing project or creating a new one",
-    (await chooser.getByRole("button", { name: /Browse project/ }).count()) ===
+    "Add project offers opening an existing project or creating a new one",
+    (await chooser.getByRole("button", { name: /^Open folder/ }).count()) ===
       1 &&
-      (await chooser
-        .getByRole("button", { name: /Create new project/ })
-        .count()) === 1,
+      (await chooser.getByRole("button", { name: /^New project/ }).count()) ===
+        1,
   );
 
-  await chooser.getByRole("button", { name: /Browse project/ }).click();
+  await chooser.getByRole("button", { name: /^Open folder/ }).click();
   await chooser.waitFor({ state: "hidden" });
   const launcher = p.getByText("No agents in this worktree yet", {
     exact: true,
@@ -2912,7 +2911,7 @@ await session("?mock=empty", 1000, 700, async (p) => {
 
 await session("?mock=empty", 1000, 700, async (p) => {
   await p.getByRole("button", { name: "Add project" }).last().click();
-  await p.getByRole("button", { name: /Create new project/ }).click();
+  await p.getByRole("button", { name: /^New project/ }).click();
   await settle(p, 300);
   const create = p.getByRole("button", { name: "Create project" });
   check(
@@ -2950,8 +2949,7 @@ await session("?mock=empty", 1000, 700, async (p) => {
   check(
     "a refused name keeps the form open with the reason and the typed name",
     (await p.getByRole("alert").innerText()).includes("invalid name") &&
-      (await p.getByRole("dialog", { name: "Create new project" }).count()) ===
-        1 &&
+      (await p.getByRole("dialog", { name: "New project" }).count()) === 1 &&
       (await p.getByLabel("Project name").inputValue()) === "a/b",
   );
 
@@ -2964,8 +2962,7 @@ await session("?mock=empty", 1000, 700, async (p) => {
   await p.getByRole("button", { name: "Home", exact: true }).click();
   check(
     "a valid name creates the project and adds it to the sidebar",
-    (await p.getByRole("dialog", { name: "Create new project" }).count()) ===
-      0 &&
+    (await p.getByRole("dialog", { name: "New project" }).count()) === 0 &&
       (await p
         .getByRole("complementary", { name: "Home" })
         .getByText("notes", { exact: true })
@@ -6191,18 +6188,32 @@ await session("?mock=full", 1440, 840, async (p) => {
 
 await session("?mock=full", 1400, 800, async (p) => {
   const nav = p.getByRole("navigation", { name: "Primary navigation" });
-  await nav.getByRole("button", { name: "Remote", exact: true }).click();
+  await nav.getByRole("button", { name: "Settings", exact: true }).click();
+  await p.locator('[data-settings-section="machines"]').click();
   await settle(p, 500);
-  await p.getByText("Build PC", { exact: true }).first().waitFor();
-  await p.getByRole("heading", { name: "Remote", exact: true }).waitFor();
+  await p.getByRole("heading", { name: "Machines", exact: true }).waitFor();
   check(
-    "the Remote view shows the seeded host",
-    (await p.getByText("Build PC").count()) >= 1 &&
-      (await p.getByRole("heading", { name: "Remote" }).count()) >= 1,
+    "the Machines settings show the seeded host",
+    (await p.getByText("Build PC").count()) >= 1,
   );
 
-  await p.getByRole("tab", { name: "Previews" }).click();
-  await settle(p, 400);
+  await p.getByRole("button", { name: /^Build PC/ }).click();
+  await p.getByText("Claude Code", { exact: true }).waitFor();
+  await p.evaluate(axeSource);
+  const axeMachine = await p.evaluate(async () => {
+    const r = await axe.run("[data-settings-page]", {
+      runOnly: ["wcag2a", "wcag2aa"],
+    });
+    return r.violations.map(
+      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
+    );
+  });
+  check(
+    "axe: no WCAG A/AA violations on the machine screen",
+    axeMachine.length === 0,
+    axeMachine.join(" || "),
+  );
+
   await p.getByLabel("Remote port").fill("5173");
   await p.getByRole("button", { name: "Forward port" }).click();
   await settle(p, 600);
@@ -6213,7 +6224,9 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 
   await p.getByRole("button", { name: "Open in Lynx" }).click();
-  await settle(p, 600);
+  await p
+    .getByRole("button", { name: "Back to previews" })
+    .waitFor({ timeout: 15000 });
   check(
     "opening the preview shows the page with a way back to the list",
     (await p.getByRole("button", { name: "Back to previews" }).count()) === 1,
@@ -6232,10 +6245,10 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
   await p.getByRole("button", { name: "Back to previews" }).click();
   await settle(p, 300);
+  await p.keyboard.press("Escape");
+  await settle(p, 300);
 
   // From Projects, the remote worktree offers its own detected ports.
-  await nav.getByRole("button", { name: /^Home/ }).click();
-  await settle(p, 400);
   await p
     .getByRole("button", { name: "Actions for feat/preview", exact: true })
     .click();

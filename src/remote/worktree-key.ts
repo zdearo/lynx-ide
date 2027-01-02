@@ -5,3 +5,6 @@ export function isSshWorktreeKey(path: string | null | undefined): boolean {
 export function isSshProjectId(id: string): boolean {
   return id.startsWith("lynx-ssh-project:");
 }
+
+/** The host of a `<bot>@<host>` id; undefined for a bot of this computer. */
+export const botHostId = (bot: string): string | undefined => bot.split("@")[1];

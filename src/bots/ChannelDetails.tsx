@@ -97,7 +97,12 @@ export function ChannelDetails({ channel }: { channel: ChannelSummary }) {
       >
         {editing ? (
           <div className="grid gap-2">
-            <MemberPicker bots={bots} value={draft} onChange={setDraft} />
+            <MemberPicker
+              bots={bots}
+              value={draft}
+              onChange={setDraft}
+              machine={channel.id.split("@")[1]}
+            />
             <div className="flex justify-end gap-2">
               <Button
                 variant="outline"

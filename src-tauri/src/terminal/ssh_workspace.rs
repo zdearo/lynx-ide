@@ -125,7 +125,7 @@ pub(crate) fn configure_client(command: &mut CommandBuilder) {
 
 #[cfg(unix)]
 pub(crate) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), TerminalError> {
-    use nix::sys::termios::{SetArg, SpecialCharacterIndices, cfmakeraw, tcgetattr, tcsetattr};
+    use nix::sys::termios::{SetArg, SpecialCharacterIndices, tcgetattr, tcsetattr};
     use std::os::fd::BorrowedFd;
 
     let fd = master
@@ -135,7 +135,8 @@ pub(crate) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), Te
     let fd = unsafe { BorrowedFd::borrow_raw(fd) };
     let mut state =
         tcgetattr(fd).map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
-    cfmakeraw(&mut state);
+    // Not raw: `ssh -tt` gives the host's terminal the modes it finds here, so a raw one left the
+    // remote shell without echo or carriage returns. `ssh` makes this side raw by itself.
     // portable-pty sends "\n" + VEOF when dropping an ordinary Unix writer.
     // Closing an SSH transport must not inject input into a remote pane.
     state.control_chars[SpecialCharacterIndices::VEOF as usize] = 0;
@@ -167,17 +168,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn transport_keeps_early_input_raw_and_does_not_synthesize_eof_on_drop() {
-        use nix::sys::termios::{LocalFlags, SpecialCharacterIndices};
+    fn transport_passes_normal_terminal_modes_on_and_does_not_synthesize_eof_on_drop() {
+        use nix::sys::termios::{LocalFlags, OutputFlags, SpecialCharacterIndices};
         use portable_pty::{PtySize, native_pty_system};
 
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         prepare_pty(&*pair.master).unwrap();
         let state = pair.master.get_termios().expect("SSH tty state");
-        assert_eq!(
-            state.local_flags.bits() as u64 & (LocalFlags::ICANON | LocalFlags::ECHO).bits() as u64,
-            0
-        );
+        let local = (LocalFlags::ICANON | LocalFlags::ECHO).bits() as u64;
+        assert_eq!(state.local_flags.bits() as u64 & local, local);
+        let output = (OutputFlags::OPOST | OutputFlags::ONLCR).bits() as u64;
+        assert_eq!(state.output_flags.bits() as u64 & output, output);
         assert_eq!(
             state.control_chars[SpecialCharacterIndices::VEOF as usize],
             0

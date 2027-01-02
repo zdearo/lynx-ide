@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::Arc;
 
 use super::*;
 use crate::bots::bot_folder::{self, NewBot};
@@ -27,6 +28,7 @@ impl Machine {
         BotMoves {
             bots: &self.bots,
             database: &self.database,
+            triggers: None,
         }
     }
 
@@ -120,7 +122,8 @@ fn a_bot_moves_with_its_memory_and_conversations_but_not_its_secrets() {
         std::fs::read_to_string(to.bots.join(&id).join("MEMORY.md")).ok(),
         Some("- likes tea".to_owned())
     );
-    assert!(!to.bots.join(&id).join("mcp.json").exists());
+    assert!(to.bots.join(&id).join("mcp.json").is_file());
+    assert!(!to.bots.join(&id).join("secrets.json").exists());
     let session = to.database.chat_agent_session(&format!("bot:{id}:main"));
     assert_eq!(session.expect("session"), None);
     // The old copy is set aside, secrets and all, not deleted.
@@ -226,4 +229,66 @@ fn a_package_cannot_write_outside_the_bot_nor_replace_another() {
     }]});
     assert!(commit(foreign).is_err());
     assert_eq!(machine.said(&id).len(), 1);
+}
+
+#[test]
+fn a_bot_takes_its_own_channel_and_rules_and_a_shared_channel_holds_it() {
+    let (from, to) = (Machine::new(), Machine::new());
+    let id = from.bot();
+    let mut second: NewBot = serde_json::from_value(json!({
+        "name": "Bia", "color": "sky", "provider": "chatgpt",
+        "model": null, "instructions": "Be Bia.", "team": null,
+    }))
+    .expect("new bot");
+    second.team = None;
+    let other = bot_folder::create(&from.bots, second).expect("bia").id;
+    let channels = from.bots.with_file_name("channels");
+    let made = |members: &[&str]| channel::NewChannel {
+        name: "Ops".into(),
+        members: members.iter().map(|bot| (*bot).to_owned()).collect(),
+    };
+    channel::restore(&channels, &from.bots, "ops", made(&[&id, &other])).expect("shared");
+    assert!(attempt(&from, &to, &id, 0, false, false).is_err());
+    assert!(from.has(&id) && moving(&from.bots.join(&id)).is_none());
+
+    channel::restore(&channels, &from.bots, "ops", made(&[&id])).expect("own");
+    McpPolicyStore::new(from.bots.with_file_name(mcp_policy_store::FILE_NAME))
+        .set_protection(&id, "crm", crate::bots::mcp_policy::Protection::All)
+        .expect("rule");
+    assert_eq!(attempt(&from, &to, &id, 0, false, false), Ok(id.clone()));
+    assert!(channel::open(&to.bots.with_file_name("channels"), "ops").is_ok());
+    assert!(channel::open(&channels, "ops").is_err());
+    let rules = McpPolicyStore::new(to.bots.with_file_name(mcp_policy_store::FILE_NAME));
+    assert_eq!(rules.rules_of(&id).expect("rules").len(), 1);
+}
+
+#[test]
+fn a_trigger_the_destination_cannot_make_again_is_named_to_the_person() {
+    let machine = Machine::new();
+    let id = machine.bot();
+    // A computer with no GitHub grant for the bot, as a new arrival is.
+    let connections = Arc::new(bot_connections::BotConnections::new(
+        machine.bots.with_file_name("bot-connections.json"),
+    ));
+    let triggers = Arc::new(BotTriggers::new(machine.bots.clone(), connections));
+    let moves = BotMoves {
+        triggers: Some(&triggers),
+        ..machine.moves()
+    };
+    let config: TriggerConfig = serde_json::from_value(json!({
+        "name": "Review PRs", "sourceId": "old", "events": ["github.pull_request.opened"],
+        "targetBranch": null, "label": null, "ignoreDrafts": false, "instructions": "Review it.",
+        "skill": null, "allowPublish": false, "checkProfile": null,
+    }))
+    .expect("config");
+    let packed = [PackedTrigger {
+        kind: ConnectionKind::GithubEvents,
+        repo: "acme/app".into(),
+        config,
+    }];
+    assert_eq!(moves.restore_triggers(&id, &packed), ["Review PRs"]);
+    assert_eq!(
+        machine.moves().restore_triggers(&id, &packed),
+        ["Review PRs"]
+    );
 }

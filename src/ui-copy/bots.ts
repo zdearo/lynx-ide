@@ -124,13 +124,6 @@ export const botsCopy = {
     },
     connections: {
       title: "Connections",
-      host: {
-        title: "Webhooks on this host",
-        hint: "They listen only on the host itself: point your own tunnel at the address. A run on a host only reports.",
-        repository: "owner/repository",
-        addGitHub: "Add GitHub events",
-        addGeneric: "Add webhook",
-      },
       create: "Add connection",
       empty: "No connections yet",
       emptyHint: "Bring GitHub and webhook events into Work.",
@@ -557,6 +550,9 @@ export const botsCopy = {
         `Remove access to ${name} and its bot team workers`,
       revokeFailed: "Could not remove the access",
       none: "No projects yet.",
+      desktopProjects: "On this computer",
+      desktopWarning:
+        "This project is on this computer. Approving lets the bot's machine run commands here, as you.",
     },
     approval: {
       title: "Actions",
@@ -847,8 +843,6 @@ export const botsCopy = {
         body: "You can change it later.",
       },
       engine: {
-        onHost:
-          "Answers with the Claude Code installed and signed in on that host.",
         title: "Which engine answers?",
         body: "Choose the provider that answers, then pick a model from its catalog.",
         label: "Engine",
@@ -967,7 +961,7 @@ export const botsCopy = {
     },
     details: {
       hostHint: (host: string) =>
-        `Lives on ${host}. It answers with that machine's Claude Code and keeps working with Lynx closed.`,
+        `Lives on ${host}. It answers with that machine's own agents and keeps working with Lynx closed.`,
       move: {
         title: "Lives on",
         here: "This computer",
@@ -975,9 +969,11 @@ export const botsCopy = {
         cancel: "Cancel move",
         confirmTitle: (name: string, place: string) =>
           `Move ${name} to ${place}?`,
-        body: "Its folder, memory and conversations go along. MCP servers, webhooks and triggers do not: set them up again there. A copy stays here, set aside.",
+        body: "Its folder, memory, conversations, MCP servers, own channels and triggers go along. Triggers arrive off with a new webhook address; a GitHub events trigger coming to this computer is set up again, and you are told which. Keys and project access do not move. A copy stays here, set aside.",
         unfinished: "A move did not finish. The bot is paused until it does.",
         failed: "Could not move the bot",
+        lostTitle: "Some triggers did not move",
+        lostBody: (names: string) => `Create them again on this bot: ${names}.`,
       },
       hostDeleteBody:
         "Removes the bot, its memory and its conversations from that host.",

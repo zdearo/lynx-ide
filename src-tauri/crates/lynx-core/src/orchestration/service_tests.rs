@@ -36,6 +36,7 @@ pub struct FakeHost {
     remote_available: bool,
     targeted_worktrees: HashMap<String, String>,
     running: Mutex<Vec<String>>,
+    left: Mutex<Vec<String>>,
     statuses: Mutex<HashMap<String, AgentStatus>>,
     drafts: Mutex<Vec<String>>,
     started: Mutex<Vec<(String, String)>>,
@@ -197,6 +198,10 @@ impl FakeHost {
 }
 
 impl WorkerHost for FakeHost {
+    fn member_left(&self, member: &str) {
+        self.left.lock().expect("left").push(member.to_owned());
+    }
+
     fn runs_chat_worker(&self, caller: &str, _worktree: &str, _harness: HarnessId) -> bool {
         self.chat_coordinators.iter().any(|chat| chat == caller)
     }
@@ -597,6 +602,8 @@ fn an_orchestrator_only_manages_its_own_members() {
         .dismiss_member(LEAD_SESSION, &writer.id)
         .expect("its own member goes");
     assert_ne!(other.id, writer.id);
+    // Only the one that went: what its workers left on a host goes with it.
+    assert_eq!(*fixture.host.left.lock().expect("left"), [writer.id]);
 }
 
 #[test]

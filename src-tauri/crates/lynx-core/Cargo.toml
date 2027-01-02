@@ -7,12 +7,14 @@ license = "AGPL-3.0-only"
 [features]
 test-support = []
 # Conversations in SQLite and the bots that hold them. Off for `lynx-server`, whose musl build has no C compiler yet.
-storage = ["dep:rusqlite", "dep:url", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:ring", "dep:ureq"]
+storage = ["dep:rusqlite", "dep:url", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:ring", "dep:ureq", "dep:lynx-github"]
 
 [dependencies]
 log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
+lynx-github = { path = "../lynx-github", optional = true }
 toml_edit = "0.25"
 uuid = { version = "1.28.0", features = ["v4"] }
 base64 = "0.22"

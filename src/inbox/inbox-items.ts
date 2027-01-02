@@ -7,6 +7,7 @@ import type {
 } from "@/bindings";
 import { botOfChat, channelOfChat } from "@/chat/chat-store";
 import type { ChatItem, Transcript } from "@/chat/chat-transcript";
+import type { InboxHostAsk } from "@/inbox/host-asks-store";
 
 export type InboxPermission = Extract<ChatItem, { kind: "permission" }>;
 export type InboxQuestion = Extract<ChatItem, { kind: "question" }>;
@@ -29,6 +30,8 @@ export interface InboxItem {
   origin?: string;
   /** A card of a `bot_*` tool waits in this conversation. */
   decisions?: boolean;
+  /** The request of a host's bot behind `decisions`. */
+  hostAsk?: InboxHostAsk;
   /** An automated run that waits for the person to start it. */
   held?: HeldTrigger;
   /** Two bots reached the limit of their private conversation. */

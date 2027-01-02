@@ -362,7 +362,7 @@ function Item({
   switch (item.kind) {
     case "user":
       return (
-        <div className="group relative grid max-w-full gap-2 justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
+        <div className="group relative grid max-w-full min-w-0 grid-cols-1 gap-2 justify-self-end rounded-lg bg-card px-3 py-2 break-words whitespace-pre-wrap">
           <span className="sr-only">{copy.chat.you}: </span>
           {item.images && (
             <span className="flex flex-wrap justify-end gap-2">

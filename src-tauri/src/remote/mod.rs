@@ -5,7 +5,7 @@ pub mod accounts;
 mod bootstrap;
 #[cfg(all(test, unix))]
 mod bot_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod browser_real_host_test;
 pub mod host_commands;
 pub(crate) mod host_script;

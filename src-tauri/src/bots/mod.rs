@@ -61,6 +61,7 @@ pub mod thread_import;
 #[cfg(target_os = "linux")]
 pub(crate) mod trigger_headless;
 pub use lynx_core::bots::worktree_command;
+#[cfg(target_os = "linux")]
 use lynx_core::bots::{trigger_webhook_payload, trigger_webhook_receiver};
 
 #[cfg(test)]

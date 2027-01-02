@@ -8,6 +8,7 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 
+import { WorktreeMachine } from "@/remote/MachineBadge";
 import { DotsThreeIcon } from "@/components/icons/line-icons";
 import type { WorktreeInfo } from "@/bindings";
 import { useHomeBotsStore } from "@/bots/home-bots-store";
@@ -165,6 +166,7 @@ export function SessionRows({
                     : row.branch}
                 </span>
               )}
+              {row.project && <WorktreeMachine path={row.worktree} />}
               {row.status && <SessionStatus status={row.status} />}
             </button>
             {row.kind === "worker" ? (

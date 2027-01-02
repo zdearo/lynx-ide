@@ -1,10 +1,6 @@
 export const remoteCopy = {
-  title: "Remote",
-  hosts: "Hosts",
   host: "Host",
-  showHosts: "Show hosts",
-  hideHosts: "Hide hosts",
-  actions: "Remote actions",
+  actions: "Machine actions",
   addHost: "Add host",
   setup: {
     back: "Back",
@@ -82,7 +78,6 @@ export const remoteCopy = {
   copied: "Copied",
   terminal: "Terminal",
   preview: "Previews",
-  hostTabs: "Remote host tools",
   saving: "Saving…",
   openShell: "Connect",
   shellIdle: "Open an SSH shell on this host.",

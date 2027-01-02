@@ -194,9 +194,11 @@ try {
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await assertSize(project), projectIcon);
 
-  await button("Remote").click();
+  await button("Settings").click();
+  await page.locator('[data-settings-section="machines"]').click();
+  await button("List").click();
   await host.waitFor();
-  await open("Remote actions");
+  await open("Machine actions");
   await file.setInputFiles({
     name: "spoof.png",
     mimeType: "image/png",
@@ -226,11 +228,13 @@ try {
   assert.equal(await assertSize(host), hostIcon);
   await shot("03-host-icon-sidebar");
 
-  await button("Projects").click();
+  await page.keyboard.press("Escape");
   assert.equal(await assertSize(project), projectIcon);
-  await button("Remote").click();
+  await button("Settings").click();
+  await page.locator('[data-settings-section="machines"]').click();
+  await button("List").click();
   assert.equal(await assertSize(host), hostIcon);
-  await open("Remote actions");
+  await open("Machine actions");
   await button("Use default").click();
   await button("Save icon").click();
   await dialog.waitFor({ state: "hidden" });

@@ -1,19 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
-  CaretDownIcon,
-  CaretRightIcon,
   CheckCircleIcon,
-  CircleIcon,
+  CircleNotchIcon,
+  DesktopTowerIcon,
   PlusIcon,
 } from "@phosphor-icons/react";
 
-import {
-  commands,
-  type MachineCheck,
-  type SshAliasDraft,
-  type SshHost,
-} from "@/bindings";
+import { commands, type SshHost } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,9 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { errorMessage } from "@/lib/error-message";
-import { cn } from "@/lib/utils";
-import { MachineAccounts } from "@/remote/MachineAccounts";
 import { MachineChecks } from "@/remote/MachineChecks";
+import { MachineProblem } from "@/remote/MachineProblem";
 import { MachineProjectStep } from "@/remote/MachineProjectStep";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { unwrapRemote } from "@/remote/remote-result";
@@ -61,77 +54,108 @@ export function AddMachineDialog({ compact = false }: { compact?: boolean }) {
 
 function AddMachine({ onDone }: { onDone: () => void }) {
   const [alias, setAlias] = useState<string>();
-  const [step, setStep] = useState<"setup" | "project">("setup");
-  const [check, setCheck] = useState<MachineCheck>();
-  const [accounts, setAccounts] = useState(false);
+  if (!alias) return <HostPicker onPick={setAlias} />;
+  return (
+    <Connect alias={alias} onBack={() => setAlias(undefined)} onDone={onDone} />
+  );
+}
 
-  if (!alias) return <HostPicker onPick={setAlias} onDone={onDone} />;
+/** Goes on by itself; it only stops at what the person has to solve. */
+function Connect({
+  alias,
+  onBack,
+  onDone,
+}: {
+  alias: string;
+  onBack: () => void;
+  onDone: () => void;
+}) {
+  const [phase, setPhase] = useState<"check" | "connect" | "done">("check");
+  const [error, setError] = useState<string>();
+  const running = useRef(false);
 
-  const ready = check?.ssh === "ready" && check.tools?.git === "ready";
-  const Caret = accounts ? CaretDownIcon : CaretRightIcon;
+  async function connect() {
+    if (running.current) return;
+    running.current = true;
+    setPhase("connect");
+    setError(undefined);
+    try {
+      const remote = useRemoteStore.getState();
+      const host =
+        remote.hosts.find((entry) => entry.alias === alias) ??
+        (await remote.addHost(alias, alias));
+      // Connecting is what installs the server on the host.
+      await useRemoteStore.getState().probe(host.id);
+      const probed = useRemoteStore.getState().probes[host.id];
+      if (probed?.phase === "offline") setError(probed.detail);
+      else setPhase("done");
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      running.current = false;
+    }
+  }
+
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-3">
       <div className="flex items-center gap-2">
-        <TooltipIconButton
-          label={copy.back}
-          size="icon-sm"
-          onClick={() => {
-            if (step === "project") return setStep("setup");
-            setAlias(undefined);
-            setCheck(undefined);
-            setAccounts(false);
-          }}
-        >
-          <ArrowLeftIcon aria-hidden="true" />
-        </TooltipIconButton>
+        {phase === "check" && (
+          <TooltipIconButton label={copy.back} size="icon-sm" onClick={onBack}>
+            <ArrowLeftIcon aria-hidden="true" />
+          </TooltipIconButton>
+        )}
         <span className="min-w-0 flex-1 truncate text-ui font-medium">
           {alias}
         </span>
-        <span className="text-meta text-muted-foreground">
-          {step === "setup" ? copy.setupStep : copy.project}
-        </span>
+        {phase === "done" && (
+          <span
+            role="status"
+            className="flex items-center gap-1 text-meta text-muted-foreground"
+          >
+            <CheckCircleIcon
+              aria-hidden="true"
+              weight="fill"
+              className="text-live"
+            />
+            {copy.connected}
+          </span>
+        )}
       </div>
-      {step === "project" ? (
-        <MachineProjectStep alias={alias} onDone={onDone} />
-      ) : (
-        <>
-          <div className="grid min-h-0 gap-3 overflow-y-auto pr-3 pb-2">
-            <MachineChecks key={alias} alias={alias} onCheck={setCheck} />
-            {check?.ssh === "ready" && (
-              <div className="grid gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-expanded={accounts}
-                  className="justify-start gap-2"
-                  onClick={() => setAccounts((open) => !open)}
-                >
-                  <Caret aria-hidden="true" />
-                  {copy.accounts}
-                </Button>
-                {accounts && (
-                  <MachineAccounts key={`accounts:${alias}`} alias={alias} />
-                )}
-              </div>
-            )}
-          </div>
-          <div className="flex items-center justify-end gap-3">
-            {check && !ready && (
-              <span className="text-meta text-muted-foreground">
-                {copy.needed}
-              </span>
-            )}
-            <Button
-              type="button"
-              disabled={!ready}
-              onClick={() => setStep("project")}
-            >
-              {copy.continue}
-            </Button>
-          </div>
-        </>
+      {phase === "check" && (
+        <div className="min-h-0 overflow-y-auto pr-3 pb-2">
+          <MachineChecks
+            alias={alias}
+            onCheck={(check) => {
+              if (check?.ssh === "ready" && check.tools?.git === "ready")
+                void connect();
+            }}
+          />
+        </div>
       )}
+      {phase === "connect" &&
+        (error ? (
+          <MachineProblem
+            alias={alias}
+            status="connection failed"
+            message={error}
+          >
+            <Button size="xs" variant="outline" onClick={() => void connect()}>
+              {copy.retry}
+            </Button>
+          </MachineProblem>
+        ) : (
+          <p
+            role="status"
+            className="flex min-h-7 items-center gap-2 text-ui text-muted-foreground"
+          >
+            <CircleNotchIcon
+              aria-hidden="true"
+              className="motion-safe:animate-spin"
+            />
+            {copy.connecting}
+          </p>
+        ))}
+      {phase === "done" && <MachineProjectStep alias={alias} onDone={onDone} />}
     </div>
   );
 }
@@ -142,19 +166,11 @@ function address({ alias, hostname, user, port }: SshHost) {
   return at === alias ? "" : at;
 }
 
-/** The machines the SSH config names: one goes on to be checked, several are added at once. */
-function HostPicker({
-  onPick,
-  onDone,
-}: {
-  onPick: (alias: string) => void;
-  onDone: () => void;
-}) {
+/** One click on a machine the SSH config names, or Enter on what was typed, connects it. */
+function HostPicker({ onPick }: { onPick: (alias: string) => void }) {
   const [query, setQuery] = useState("");
   const [known, setKnown] = useState<SshHost[]>();
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [draft, setDraft] = useState<SshAliasDraft>();
-  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<{ target: string; block: string }>();
   const [error, setError] = useState<string>();
   const hosts = useRemoteStore((state) => state.hosts);
 
@@ -175,39 +191,42 @@ function HostPicker({
 
   const value = query.trim();
   const needle = value.toLowerCase();
+  const added = (alias: string) => hosts.some((host) => host.alias === alias);
   // Entries whose user is `git` are code hosting, not machines; typing the name still finds them.
-  const shown = (known ?? []).filter((host) =>
-    needle
-      ? `${host.alias} ${address(host)}`.toLowerCase().includes(needle)
-      : host.user !== "git",
+  const shown = (known ?? []).filter(
+    (host) =>
+      !added(host.alias) &&
+      (needle
+        ? `${host.alias} ${address(host)}`.toLowerCase().includes(needle)
+        : host.user !== "git"),
   );
   const typed =
-    value && !known?.some((host) => host.alias === value) ? value : undefined;
+    value && !added(value) && !known?.some((host) => host.alias === value)
+      ? value
+      : undefined;
+  const target = typed?.includes("@") ? typed : undefined;
+
+  // What an address would write to the config is shown before Enter writes it.
+  useEffect(() => {
+    if (!target) return;
+    let current = true;
+    unwrapRemote(commands.remoteSshAliasDraft(target)).then(
+      (next) => current && setDraft({ target, block: next.block }),
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [target]);
 
   async function addTyped() {
     if (!typed) return;
+    if (!target) return onPick(typed);
     setError(undefined);
     try {
-      if (draft) onPick(await unwrapRemote(commands.remoteSshAliasAdd(typed)));
-      else if (typed.includes("@"))
-        setDraft(await unwrapRemote(commands.remoteSshAliasDraft(typed)));
-      else onPick(typed);
+      onPick(await unwrapRemote(commands.remoteSshAliasAdd(target)));
     } catch (failure) {
       setError(errorMessage(failure));
-    }
-  }
-
-  async function addChosen() {
-    if (chosen.length === 1) return onPick(chosen[0]);
-    setBusy(true);
-    setError(undefined);
-    try {
-      for (const alias of chosen)
-        await useRemoteStore.getState().addHost(alias, alias);
-      onDone();
-    } catch (failure) {
-      setError(errorMessage(failure));
-      setBusy(false);
     }
   }
 
@@ -216,10 +235,11 @@ function HostPicker({
       className="grid min-w-0 gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        // Enter takes the exact name typed, else what was typed as a new address.
-        if (typed) void addTyped();
-        else if (known?.some((host) => host.alias === value)) onPick(value);
-        else if (chosen.length) void addChosen();
+        const match =
+          shown.find((host) => host.alias === value) ??
+          (value && shown.length === 1 ? shown[0] : undefined);
+        if (match) onPick(match.alias);
+        else void addTyped();
       }}
     >
       <Input
@@ -233,64 +253,39 @@ function HostPicker({
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
-          setDraft(undefined);
+          setError(undefined);
         }}
       />
-      <p className="text-meta text-muted-foreground">{copy.detected}</p>
-      <ul className="grid max-h-64 gap-0.5 overflow-y-auto">
-        {shown.map((host) => {
-          const added = hosts.some((entry) => entry.alias === host.alias);
-          const selected = chosen.includes(host.alias);
-          const Icon = selected ? CheckCircleIcon : CircleIcon;
-          return (
-            <li key={host.alias} className="min-w-0">
-              <Button
-                type="button"
-                variant="ghost"
-                aria-pressed={selected}
-                disabled={added || busy}
-                className={cn(
-                  "h-auto min-h-10 w-full justify-start gap-2 px-2 py-1 font-normal",
-                  selected && "bg-muted",
-                )}
-                onClick={() =>
-                  setChosen((now) =>
-                    selected
-                      ? now.filter((alias) => alias !== host.alias)
-                      : [...now, host.alias],
-                  )
-                }
-              >
-                <Icon
-                  aria-hidden="true"
-                  weight={selected ? "fill" : "regular"}
-                />
-                <span className="grid min-w-0 flex-1 text-left">
-                  <span className="truncate text-ui font-medium">
-                    {host.alias}
-                  </span>
-                  {address(host) && (
-                    <span className="truncate font-mono text-nested text-muted-foreground">
-                      {address(host)}
-                    </span>
-                  )}
+      <ul className="grid max-h-64 gap-0.5 overflow-y-auto empty:hidden">
+        {shown.map((host) => (
+          <li key={host.alias} className="min-w-0">
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-auto min-h-10 w-full justify-start gap-2 px-2 py-1 font-normal"
+              onClick={() => onPick(host.alias)}
+            >
+              <DesktopTowerIcon aria-hidden="true" />
+              <span className="grid min-w-0 flex-1 text-left">
+                <span className="truncate text-ui font-medium">
+                  {host.alias}
                 </span>
-                {added && (
-                  <span className="text-meta text-muted-foreground">
-                    {copy.added}
+                {address(host) && (
+                  <span className="truncate font-mono text-nested text-muted-foreground">
+                    {address(host)}
                   </span>
                 )}
-              </Button>
-            </li>
-          );
-        })}
+              </span>
+            </Button>
+          </li>
+        ))}
       </ul>
       {known && shown.length === 0 && !typed && (
         <p className="text-meta text-muted-foreground">
-          {value ? copy.noMatch : copy.noDetected}
+          {added(value) ? copy.added : value ? copy.noMatch : copy.noDetected}
         </p>
       )}
-      {draft && (
+      {target && draft?.target === target && (
         <div className="grid gap-1">
           <p className="text-meta text-muted-foreground">{copy.willWrite}</p>
           <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-nested">
@@ -303,22 +298,11 @@ function HostPicker({
           {error}
         </p>
       )}
-      <div className="flex justify-end gap-2 empty:hidden">
-        {typed && (
-          <Button type="submit" variant="outline">
-            {draft ? copy.writeAndCheck : copy.newHost(typed)}
-          </Button>
-        )}
-        {chosen.length > 0 && (
-          <Button
-            type="button"
-            disabled={busy}
-            onClick={() => void addChosen()}
-          >
-            {chosen.length === 1 ? copy.continue : copy.addMany(chosen.length)}
-          </Button>
-        )}
-      </div>
+      {typed && (
+        <Button type="submit" variant="outline" className="justify-self-end">
+          {copy.connectTo(typed)}
+        </Button>
+      )}
     </form>
   );
 }

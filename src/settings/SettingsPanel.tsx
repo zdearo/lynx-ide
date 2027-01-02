@@ -17,6 +17,7 @@ import { AvatarStudioSettings } from "@/settings/AvatarStudioSettings";
 import { BotsSettings } from "@/settings/BotsSettings";
 import { BrowserSettings, EngineSetting } from "@/settings/BrowserSettings";
 import { ConnectionsSettings } from "@/settings/ConnectionsSettings";
+import { MachinesSettings } from "@/remote/MachinesSettings";
 import { GitSettings } from "@/settings/GitSettings";
 import { NotificationsSettings } from "@/settings/NotificationsSettings";
 import { OrchestrationSettings } from "@/settings/OrchestrationSettings";
@@ -87,6 +88,8 @@ export function SettingsPanel({
           <AvatarStudioSettings />
         </div>
       );
+    case "machines":
+      return <MachinesSettings />;
     case "connections":
       return <ConnectionsSettings />;
     case "browser":

@@ -10,6 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useWatchMachines, WorktreeMachine } from "@/remote/MachineBadge";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { copy } from "@/ui-copy";
 import { ownerOfRepo, ownerOfWorktree } from "@/windows/window-ownership";
@@ -27,6 +28,11 @@ export function SessionPlace({ worktree }: { worktree: string }) {
   const windows = useWindowStore((state) => state.windows);
   const label = useWindowStore((state) => state.label);
   const context = { repos, folders, worktrees };
+  useWatchMachines(
+    Object.values(worktrees)
+      .flat()
+      .flatMap((entry) => entry?.destination?.hostId ?? []),
+  );
   // Only what this window holds can be picked.
   const ownedOf = (id: string) =>
     (worktrees[id] ?? []).filter(
@@ -54,6 +60,7 @@ export function SessionPlace({ worktree }: { worktree: string }) {
           >
             <SidebarEntityIcon kind="project" id={repo.id} />
             {repo.name}
+            <WorktreeMachine path={worktree} />
             <CaretDownIcon />
           </Button>
         </DropdownMenuTrigger>
@@ -72,6 +79,9 @@ export function SessionPlace({ worktree }: { worktree: string }) {
                 <DropdownMenuRadioItem key={entry.id} value={entry.id}>
                   <SidebarEntityIcon kind="project" id={entry.id} />
                   {entry.name}
+                  <WorktreeMachine
+                    path={(worktrees[entry.id] ?? [])[0]?.path ?? ""}
+                  />
                 </DropdownMenuRadioItem>
               ))}
           </DropdownMenuRadioGroup>

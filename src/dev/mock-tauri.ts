@@ -664,7 +664,7 @@ export function installMockTauri(scenario: string): void {
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
-  // One SSH host with two checkouts, so the Remote view and the worktree
+  // One SSH host with two checkouts, so the machine settings and the worktree
   // previews have something to show without a real host.
   const mockRemoteHosts = full
     ? [
@@ -4993,6 +4993,12 @@ export function installMockTauri(scenario: string): void {
         }
         case "remote_hosts":
           return structuredClone(mockRemoteHosts);
+        case "remote_host_save": {
+          const { label, alias } = args as { label: string; alias: string };
+          const host = { ...mockRemoteHosts[0], id: alias, label, alias };
+          mockRemoteHosts.push(host);
+          return structuredClone(host);
+        }
         case "remote_ssh_hosts":
           return [
             {
@@ -5084,6 +5090,9 @@ export function installMockTauri(scenario: string): void {
             ],
           };
         }
+        // The mock has no checkout to add; the request itself is what is checked.
+        case "remote_project_create":
+          throw "The mock host cannot create projects";
         case "remote_repo_origin":
           return "git@github.com:dev/web-app.git";
         case "remote_checkouts":
@@ -5156,6 +5165,18 @@ export function installMockTauri(scenario: string): void {
           const folderId = (args.folderId as string | null) ?? null;
           validateProjectDestination(folderId);
           return structuredClone(addMockRepo(String(args.path), folderId));
+        }
+        case "clone_project": {
+          const url = String(args.url).replace(/\/$/, "");
+          const name = url
+            .replace(/\.git$/, "")
+            .split(/[/:]/)
+            .pop();
+          const folderId = (args.folderId as string | null) ?? null;
+          validateProjectDestination(folderId);
+          return structuredClone(
+            addMockRepo(`${String(args.parentPath)}/${name}`, folderId),
+          );
         }
         case "create_project": {
           const name = String(args.name).trim();

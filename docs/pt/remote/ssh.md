@@ -18,20 +18,26 @@ Com um host SSH, o código, o Git e os agentes rodam na outra máquina, e o Lynx
 
 ## Adicionar uma máquina
 
-Abra a view **Remote** na barra primária e use **Add machine**. Tudo é feito numa tela só:
+Abra **Settings → Machines**, use **Add machine** e clique na máquina. Só isso: o Lynx confere o SSH e o Git, cadastra o host, instala o `lynx-server` e conecta.
 
-1. **Host:** a tela lista as máquinas do seu `~/.ssh/config`, com usuário, endereço e porta (entradas de hospedagem de código, com usuário `git`, só aparecem se você buscar). Marque uma e use **Continue** para conferi-la, ou marque várias e use **Add N machines** para cadastrá-las de uma vez; as já cadastradas aparecem como **Added**. No mesmo campo dá para filtrar ou digitar `usuario@endereco`: o Lynx mostra o bloco que vai acrescentar ao config e só grava quando você clica em **Add and check**.
-2. **Preparo:** cada linha aparece como **Ready** ou com o botão que resolve.
-   - Primeiro acesso: o Lynx mostra a impressão digital do host; confira e use **Trust this host**. Se a chave de um host conhecido mudou, o Lynx não conecta.
-   - Sem chave: **Copy my key** abre um terminal onde a senha é digitada uma vez e não é guardada. Se você não tiver chave, o Lynx cria `~/.ssh/id_ed25519` sem senha.
-   - Git ou `gh` faltando: **Install** usa o gerenciador de pacotes do host (APT, DNF, YUM, Pacman, Zypper ou APK). Com sudo, a senha é digitada num terminal temporário e não é salva. No Arch o Lynx nunca faz atualização parcial ou completa do sistema.
-   - Claude Code, Codex e OpenCode: **Install** roda o instalador oficial de cada um e **Sign in** abre o login num terminal visível.
-3. **Contas (opcional):** no mesmo passo, abra **Use my accounts on this machine** e ligue o que copiar deste computador. Nada vem ligado. **Continue** só libera com SSH e Git prontos. Claude Code usa um token de `claude setup-token` que você cola; Codex e OpenCode copiam o arquivo de login; o GitHub CLI usa o token do `gh` local. Só vai por SSH, em arquivos `0600`, nunca em log, e é apagado ao remover a máquina (o login que o host já tinha é restaurado). Quem tem root no host pode usar essas contas. Chaves privadas SSH nunca são copiadas.
-4. **Projeto:** em **Folder**, escolha um repositório do host (marcado com o ícone de branch; as outras pastas abrem ao clicar) e use **Add project**. Em **Clone repository**, informe a URL e use **Clone**; com um projeto local aberto, ela vem preenchida. Mudanças locais nunca são enviadas. **Skip project** só cadastra a máquina.
+- A lista traz as máquinas do seu `~/.ssh/config`, com usuário, endereço e porta, sem as já cadastradas (entradas com usuário `git`, de hospedagem de código, só aparecem se você buscar). No mesmo campo dá para filtrar, e **Enter** conecta.
+- Para um host novo, digite o alias ou `usuario@endereco`. No segundo caso, o Lynx mostra o bloco que vai acrescentar ao config antes de você confirmar.
+
+O Lynx só para quando há algo para resolver, e continua sozinho depois:
+
+- **Primeiro acesso:** confira a impressão digital e use **Trust this host**. Se a chave de um host conhecido mudou, o Lynx não conecta.
+- **Sem chave:** **Copy my key** abre um terminal onde a senha é digitada uma vez e não é guardada. Se você não tiver chave, o Lynx cria `~/.ssh/id_ed25519` sem senha.
+- **Git faltando:** **Install** usa o gerenciador de pacotes do host (APT, DNF, YUM, Pacman, Zypper ou APK). Com sudo, a senha é digitada num terminal temporário e não é salva. No Arch o Lynx nunca faz atualização parcial ou completa do sistema.
+
+Depois de **Connected** você já pode abrir um projeto ali mesmo: escolha um repositório do host (marcado com o ícone de branch; as outras pastas abrem ao clicar) e use **Add project**, ou em **Clone repository** informe a URL e use **Clone** (com um projeto local aberto, ela vem preenchida; mudanças locais nunca são enviadas). **Skip project** ou fechar a janela mantém só a máquina.
+
+O `gh`, os agentes (**Install** e **Sign in**) e a cópia das suas contas ficam na máquina, nessa mesma tela.
+
+Em **Copy accounts**, nada vem ligado. Claude Code usa um token de `claude setup-token` que você cola; Codex e OpenCode copiam o arquivo de login; o GitHub CLI usa o token do `gh` local. Só vai por SSH, em arquivos `0600`, nunca em log, e é apagado ao remover a máquina (o login que o host já tinha é restaurado). Quem tem root no host pode usar essas contas. Chaves privadas SSH nunca são copiadas.
 
 ## A tela da máquina
 
-A lista da view Remote mostra o estado de cada máquina e quantas conversas rodam ou esperam você. Ao selecionar uma, a aba **Machine** tem:
+**Settings → Machines** mostra as máquinas como **Map** (este computador ligado a cada uma, com linha cheia enquanto conectada; busca, zoom com Ctrl/Cmd + roda e arrastar) ou **List**, com o estado e quantas conversas rodam ou esperam você. Ao clicar numa, ela abre logo abaixo com:
 
 - **Running now:** conversas, workers, terminais (com memória e CPU) e portas abertas, com abrir e parar.
 - **Health:** agentes instalados e logados, Git, `gh`, disco e memória.
@@ -46,18 +52,15 @@ A fase da conexão aparece como **Connecting**, **Connected**, **Reconnecting**,
 
 ## Abrir projetos do host
 
-No painel Home, em **Add project** → **From a remote host**, escolha:
+No painel Home, em **Add project**, escolha a máquina em **Machine**. As opções são as mesmas deste computador: **Open folder** (navegando pelas pastas da máquina), **Clone repository** (o clone fica numa pasta do Lynx no host, com o acesso do próprio host) e **New project** (`git init` numa pasta nova dentro da escolhida).
 
-- **Existing checkout**: registra um checkout Git que já existe na outra máquina (informe o **Remote path**, como `/home/me/projects/web`).
-- **Clone**: baixa um repositório pela **Git URL**, usando o acesso do próprio host.
-
-Escolha o **SSH host** e confirme. Na Home, a linha do projeto traz um selo com a máquina e o estado dela: conectada, **Offline** ou **Reconnecting** (só depois de 2 segundos sem conexão). Criar um worktree prepara o repositório no host em segundo plano, a partir de uma base Git já publicada: o Lynx nunca envia mudanças locais.
+O nome da máquina e o estado dela (conectada, **Offline** ou **Reconnecting**, este só depois de 2 segundos sem conexão) aparecem num mesmo selo no projeto, no seletor acima da conversa, nas sessões, no Inbox e nos bots. Um worktree é criado como o local e fica selecionado quando pronto; escolhendo outra máquina em **Machine**, o Lynx prepara o repositório nela em segundo plano, a partir de uma base Git já publicada: ele nunca envia mudanças locais.
 
 Daí em diante Files, Changes, commits, pull requests, **Fix with AI** e a limpeza de worktree depois do merge funcionam como no local, mas executados no host. Duas diferenças: **Open containing folder** fica desabilitado no explorador remoto (a pasta não está neste computador) e a mensagem de commit e o texto do PR são gerados pela CLI de agente **do host**.
 
 ## Terminal no host
 
-Na view Remote, escolha o host e abra a aba **Terminal**, depois **Connect**. É um shell de login comum no `$HOME` do host. Os terminais dos projetos remotos ficam nos próprios worktrees, como os locais.
+Em **Settings → Machines**, abra a máquina e, em **Terminal**, use **Connect**. É um shell de login comum no `$HOME` do host. Os terminais dos projetos remotos ficam nos próprios worktrees, como os locais.
 
 Um bot deste computador também pode deixar um comando rodando no worktree de um projeto remoto já liberado a ele.
 
@@ -76,10 +79,10 @@ Na [Equipe](../agents/team.md), um worker remoto sem conexão aparece como **SSH
 Para ver um servidor de desenvolvimento do host (por exemplo, Vite na porta 5173) no seu computador:
 
 - Quando um processo do worktree abre uma porta, o chat dele mostra **Open preview**.
-- Na aba **Previews** do host, informe **Remote port** (1 a 65535) e use **Forward port**. Inicie antes o servidor no host.
+- Em **Previews**, na máquina, informe **Remote port** (1 a 65535) e use **Forward port**. Inicie antes o servidor no host.
 - Ou, num worktree remoto, abra `⋯` do projeto → **Worktrees** → o worktree → **Preview…**: o Lynx lista as portas abertas pelos processos desse worktree, e **Open** abre a página num [browser que roda no host](../workspace/browser.md), sem túnel.
 
-No encaminhamento, a porta chega só a este computador (loopback). Para cada preview há **Open in Lynx** (abre um browser do worktree com a página veja a aba **Browser** da área de trabalho e [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** e **Reconnect**. Se o SSH cair, o preview fica **Disconnected**, reconecta sozinho e o endereço aberto não muda. Se aparecer "The preview page didn't load", confira se o servidor está rodando na porta remota.
+No encaminhamento, a porta chega só a este computador (loopback). Para cada preview há **Open in Lynx** (mostra a página na janela; a seta volta para a máquina), **Open in browser**, **Close tunnel**, **Retry tunnel** e **Reconnect**. Se o SSH cair, o preview fica **Disconnected**, reconecta sozinho e o endereço aberto não muda. Se aparecer "The preview page didn't load", confira se o servidor está rodando na porta remota.
 
 ## Sem conexão
 

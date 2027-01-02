@@ -56,6 +56,10 @@ export const settingsPageCopy = {
       label: "Bots & accounts",
       description: "Manage providers for the bots you chat with in Lynx.",
     },
+    machines: {
+      label: "Machines",
+      description: "Work on other machines over SSH.",
+    },
     connections: {
       label: "Connections",
       description:

@@ -1,3 +1,5 @@
+import { BotMachine, useWatchMachines } from "@/remote/MachineBadge";
+import { botHostId } from "@/remote/worktree-key";
 import { BotStatusMark } from "@/bots/BotStatus";
 import { useBotStatus } from "@/bots/use-bot-status";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
@@ -168,6 +170,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const previews = useBotPreviewStore((state) => state.previews);
   const windows = useWindowStore((state) => state.windows);
   const windowLabel = useWindowStore((state) => state.label);
+  useWatchMachines((bots ?? []).flatMap((bot) => botHostId(bot.id) ?? []));
   const botFilter = useMemo(
     () => windowContentFilter(windows, windowLabel).bots,
     [windows, windowLabel],
@@ -438,6 +441,7 @@ function BotRow({
                 <span className="min-w-0 flex-1 truncate text-ui">
                   {bot.name}
                 </span>
+                <BotMachine bot={bot.id} />
                 {owner !== windowLabel && <WindowOwnerBadge owner={owner} />}
                 {bot.team && (
                   <span

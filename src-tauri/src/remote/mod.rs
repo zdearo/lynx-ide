@@ -45,11 +45,13 @@ use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_service::WorkspaceService;
 
 use crate::persistence::AppDatabase;
+use crate::workspace::empty_project::validate_project_name;
 use hosts::{HostRegistry, RemoteHost};
 use lynx_server::rpc::{Operation, RemoteCheckout, Request, validate_origin};
 use preview::{EndpointOpener, RemotePreview, RemotePreviews};
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
+const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_CHECKOUTS: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -587,6 +589,54 @@ pub async fn remote_project_import(
     .await
 }
 
+/// A new empty repository in a folder of the host. The names travel on stdin.
+const CREATE_PROJECT: &str = r#"IFS= read -r parent && IFS= read -r name && cd "$parent" &&
+mkdir -- "$name" && { git init --quiet -- "$name" || { rmdir -- "$name"; exit 1; }; }"#;
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_project_create(
+    state: State<'_, Arc<RemoteState>>,
+    host_id: String,
+    parent: String,
+    name: String,
+    scope_id: Option<String>,
+) -> Result<RemoteWorkspace, String> {
+    let scope = project_scope(scope_id)?;
+    let name = validate_project_name(&name).map_err(|error| error.to_string())?;
+    if !parent.starts_with('/') || parent.contains(['\n', '\r']) {
+        return Err("Choose a folder on the machine".to_owned());
+    }
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let host = state.hosts.get(&host_id)?;
+        if state.checkouts()?.len() >= MAX_CHECKOUTS {
+            return Err("Remove a saved checkout before adding another".to_owned());
+        }
+        host_script::run(
+            &host.alias,
+            CREATE_PROJECT,
+            format!("{parent}\n{name}\n").into_bytes(),
+            CREATE_TIMEOUT,
+        )?;
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Inspect {
+                path: format!("{}/{name}", parent.trim_end_matches('/')),
+            })
+            .map_err(|error| error.to_string())?;
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement {
+                scope_id: scope,
+                ..ProjectPlacement::default()
+            }),
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_project_clone(
@@ -875,4 +925,35 @@ pub async fn remote_terminal_close(
             .map_err(|error| error.to_string())
     })
     .await
+}
+
+#[cfg(all(test, unix))]
+mod create_project_tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn run(parent: &std::path::Path, name: &str) -> bool {
+        let mut child = Command::new("sh")
+            .args(["-c", super::CREATE_PROJECT])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = format!("{}\n{name}\n", parent.display());
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait().unwrap().success()
+    }
+
+    #[test]
+    fn the_host_script_makes_a_repository_and_never_reuses_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(run(dir.path(), "my notes $(x)"));
+        assert!(dir.path().join("my notes $(x)/.git").is_dir());
+        assert!(!run(dir.path(), "my notes $(x)"));
+    }
 }

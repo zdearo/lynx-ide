@@ -6,6 +6,7 @@ import {
   TerminalWindowIcon,
 } from "@phosphor-icons/react";
 
+import { WorktreeMachine } from "@/remote/MachineBadge";
 import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { threadAge } from "@/bots/thread-age";
 import { useChatStore } from "@/chat/chat-store";
@@ -173,6 +174,7 @@ function History({ onPick }: { onPick: () => void }) {
       <span className="min-w-0 flex-1 truncate text-muted-foreground">
         {[row.project, row.branch].filter(Boolean).join(" / ")}
       </span>
+      <WorktreeMachine path={row.worktree} />
       {row.archived && (
         <>
           <span className="shrink-0 text-meta text-muted-foreground">

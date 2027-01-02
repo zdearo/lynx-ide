@@ -88,7 +88,7 @@ export function RemotePreviewPane({
               {copy.portHint}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-2">
             <Input
               id={id}
               className="h-8 w-24"
@@ -368,6 +368,7 @@ function PreviewOpenButton({
           <TooltipIconButton
             label={copy.previewOpenOptions(port)}
             variant="default"
+            size="icon-xs"
             className="rounded-l-none border-l-primary-foreground/25 focus-visible:z-10"
             disabled={opening}
           >

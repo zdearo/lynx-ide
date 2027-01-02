@@ -3,7 +3,6 @@ export const shellCopy = {
     label: "Primary navigation",
     projects: "Home",
     bots: "Bots",
-    remote: "Remote",
     settings: "Settings",
   },
 

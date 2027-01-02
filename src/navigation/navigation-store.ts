@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 /** The views the primary bar can show in the side panel. */
 export type NavigationViewId =
-  "inbox" | "projects" | "browsers" | "bots" | "remote";
+  "inbox" | "projects" | "browsers" | "bots" | "preview";
 
 const ACTIVE_VIEW_KEY = "lynx-ide.activeView";
 const PANEL_COLLAPSED_KEY = "lynx-ide.panelCollapsed";

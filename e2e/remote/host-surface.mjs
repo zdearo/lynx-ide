@@ -56,12 +56,25 @@ try {
   const exact = (role, name) => page.getByRole(role, { name, exact: true });
   const root = () => page.getByRole("main");
   const button = (name) => root().getByRole("button", { name, exact: true });
-  const selectHost = (name) =>
-    exact("complementary", "Remote")
-      .getByRole("button", { name: new RegExp(`^${name}(?: |$)`) })
-      .click();
-  const tab = (name) => exact("tab", name).click();
-  const terminal = () => exact("tabpanel", "Terminal").locator(".xterm");
+  const openMachines = async () => {
+    await exact("button", "Settings").click();
+    await page.locator('[data-settings-section="machines"]').click();
+    await button("List").click();
+  };
+  const selectHost = async (name) => {
+    const row = root().getByRole("button", {
+      name: new RegExp(`^${name}(?: |$)`),
+    });
+    if ((await row.getAttribute("aria-expanded")) !== "true") await row.click();
+  };
+  // The open machine's own menu.
+  const machineActions = () =>
+    root()
+      .locator("li")
+      .filter({ has: page.locator('button[aria-expanded="true"]') })
+      .first()
+      .getByRole("button", { name: "Machine actions", exact: true });
+  const terminal = () => exact("region", "Terminal").locator(".xterm");
   const expectUnclutteredShell = async () => {
     await terminal().waitFor();
     await button("Connect").waitFor({ state: "hidden" });
@@ -71,12 +84,9 @@ try {
       await root().getByText("Shell attached", { exact: true }).count(),
       0,
     );
-    const panel = await exact("tabpanel", "Terminal").boundingBox();
-    const shell = await terminal().boundingBox();
-    assert.ok(shell.y - panel.y <= 12, "no empty terminal toolbar");
   };
   const expectPreviewWidth = async (child) => {
-    const panel = exact("tabpanel", "Previews");
+    const panel = exact("region", "Previews");
     await panel.waitFor();
     await child.waitFor();
     const bounds = await panel.boundingBox();
@@ -99,7 +109,7 @@ try {
   };
 
   await page.goto(`${base}?mock=full`);
-  await exact("button", "Remote").waitFor();
+  await exact("button", "Settings").waitFor();
   await page.evaluate(() => {
     const tauri = window.__TAURI_INTERNALS__;
     const invoke = tauri.invoke.bind(tauri);
@@ -228,7 +238,7 @@ try {
               ...ready,
               manager: "dnf",
               privilege: "sudoPrompt",
-              gh: tests.sudoReady ? "ready" : "missing",
+              git: tests.sudoReady ? "ready" : "missing",
             };
           }
           if (args.alias === "debian-dev") {
@@ -257,7 +267,7 @@ try {
         case "remote_host_setup_open_install":
           if (
             args.alias !== "fedora-sudo" ||
-            JSON.stringify(args.packages) !== '["gh"]'
+            JSON.stringify(args.packages) !== '["git"]'
           )
             throw "Wrong sudo install request";
           tests.setupChannel = args.onOutput;
@@ -333,42 +343,16 @@ try {
     };
   });
 
-  await exact("button", "Remote").click();
-  await exact("tablist", "Remote host tools").waitFor();
-  assert.deepEqual(await root().getByRole("tab").allTextContents(), [
-    "Machine",
-    "Terminal",
-    "Previews",
-  ]);
+  await openMachines();
+  await selectHost("Build desktop");
   assert.equal(await exact("combobox", "Choose checkout").count(), 0);
-  const sidebarStyle = async (name) =>
-    exact("complementary", "Remote")
-      .getByText(name, { exact: true })
-      .evaluate((el) => ({
-        size: getComputedStyle(el).fontSize,
-        weight: getComputedStyle(el).fontWeight,
-        uiSize:
-          parseFloat(getComputedStyle(el).getPropertyValue("--text-ui")) *
-            parseFloat(getComputedStyle(document.documentElement).fontSize) +
-          "px",
-      }));
-  await tab("Terminal");
-  const selectedStyle = await sidebarStyle("Build desktop");
-  assert.deepEqual(selectedStyle, await sidebarStyle("Test laptop"));
-  assert.equal(selectedStyle.weight, "500");
-  // Browsers round the computed size differently.
-  assert.ok(
-    Math.abs(
-      parseFloat(selectedStyle.size) - parseFloat(selectedStyle.uiSize),
-    ) < 0.01,
-  );
   const intro = root().getByText("Open an SSH shell on this host.", {
     exact: true,
   });
   await intro.waitFor();
   const introBounds = await intro.boundingBox();
   const connectBounds = await button("Connect").boundingBox();
-  const terminalBounds = await exact("tabpanel", "Terminal").boundingBox();
+  const terminalBounds = await exact("region", "Terminal").boundingBox();
   assert.ok(introBounds.y < connectBounds.y, "message above Connect");
   assert.ok(
     Math.abs(
@@ -384,7 +368,6 @@ try {
   await expectUnclutteredShell();
   await capture("01-machine-terminal.png");
   await selectHost("Test laptop");
-  await tab("Terminal");
   await button("Connect").click();
   await expectUnclutteredShell();
   await page.keyboard.type("pwd");
@@ -401,7 +384,6 @@ try {
     await button("Forward port").click();
     await root().getByText(url, { exact: true }).waitFor();
   };
-  await tab("Previews");
   await expectPreviewWidth(button("Forward port"));
   await forward("http://127.0.0.1:25173/");
   await button("Open options for port 5173").click();
@@ -475,8 +457,8 @@ try {
 
   await selectHost("Build desktop");
   await forward("http://127.0.0.1:15173/");
-  assert.equal(await exact("button", "Remote actions").count(), 1);
-  const previews = root()
+  assert.equal(await machineActions().count(), 1);
+  const previews = exact("region", "Previews")
     .getByRole("list")
     .filter({
       has: exact("button", "Open in Lynx"),
@@ -491,7 +473,6 @@ try {
   await exact("menuitem", "Close tunnel").click();
   await root().getByText("This host has no forwarded ports.").waitFor();
 
-  await tab("Terminal");
   await expectUnclutteredShell();
   await page.evaluate(() => {
     window.hostTools.shellChannels.desktop.onmessage({
@@ -501,13 +482,12 @@ try {
   });
   await button("Connect").click();
   await expectUnclutteredShell();
-  await exact("button", "Remote actions").click();
+  await machineActions().click();
   await exact("menuitem", "Remove machine").click();
   const confirm = exact("dialog", "Remove this machine?");
   await confirm
     .getByRole("button", { name: "Remove machine", exact: true })
     .click();
-  await tab("Terminal");
   await expectUnclutteredShell();
   assert.equal(
     await page.evaluate(() =>
@@ -529,7 +509,6 @@ try {
   await root().getByText("Test SSH write failed", { exact: true }).waitFor();
   await button("Connect").click();
   await expectUnclutteredShell();
-  await tab("Previews");
   await root().getByText("http://127.0.0.1:25173/", { exact: true }).waitFor();
 
   const calls = await page.evaluate(() => window.hostTools.calls);
@@ -563,8 +542,8 @@ try {
           command === "remote_host_terminal_open" && args.hostId === "laptop",
       ),
   );
-  const sidebar = exact("complementary", "Remote");
-  const dialog = page.getByRole("dialog");
+  const sidebar = root();
+  const dialog = page.getByRole("dialog", { name: "Add machine" });
   const actionIn = (name) => dialog.getByRole("button", { name, exact: true });
   const didSave = () =>
     page.evaluate(() =>
@@ -579,7 +558,7 @@ try {
     await dialog.getByText("GitHub CLI (optional)").waitFor();
   };
   const finishAdd = async () => {
-    await actionIn("Continue").click();
+    // Once SSH and Git are ready it connects by itself.
     await actionIn("Skip project").click();
     await dialog.waitFor({ state: "hidden" });
   };

@@ -1,19 +1,10 @@
 import { useEffect, useState } from "react";
-import {
-  ArrowUpIcon,
-  CaretRightIcon,
-  CheckCircleIcon,
-  FolderIcon,
-  GitBranchIcon,
-} from "@phosphor-icons/react";
-
-import { commands, type HostFolders } from "@/bindings";
+import { commands } from "@/bindings";
 import { SegmentedControl } from "@/components/SegmentedControl";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { errorMessage } from "@/lib/error-message";
-import { cn } from "@/lib/utils";
+import { HostFolderBrowser } from "@/remote/HostFolderBrowser";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
 import { unwrapRemote } from "@/remote/remote-result";
@@ -31,12 +22,10 @@ export function MachineProjectStep({
   onDone: () => void;
 }) {
   const [source, setSource] = useState<Source>("folder");
-  const [folders, setFolders] = useState<HostFolders>();
   const [picked, setPicked] = useState<string>();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [path, setPath] = useState("");
   const repoId = useWorkspaceStore(
     (state) =>
       state.repos.find((repo) =>
@@ -46,21 +35,6 @@ export function MachineProjectStep({
       )?.id,
   );
 
-  useEffect(() => {
-    let current = true;
-    unwrapRemote(commands.remoteHostFolders(alias, path)).then(
-      (next) => {
-        if (!current) return;
-        setFolders(next);
-        setPicked(next.git ? next.path : undefined);
-        setError(undefined);
-      },
-      (failure: unknown) => current && setError(errorMessage(failure)),
-    );
-    return () => {
-      current = false;
-    };
-  }, [alias, path]);
   useEffect(() => {
     if (!repoId) return;
     let current = true;
@@ -106,13 +80,6 @@ export function MachineProjectStep({
       : url.trim()
         ? { url: url.trim() }
         : undefined;
-  const inside = (name: string) =>
-    `${folders?.path.replace(/\/$/, "")}/${name}`;
-  // Repositories first: they are what is being looked for.
-  const listed = [...(folders?.folders ?? [])].sort(
-    (a, b) => Number(b.git) - Number(a.git),
-  );
-
   return (
     <form
       className="flex min-h-0 flex-col gap-3"
@@ -132,57 +99,12 @@ export function MachineProjectStep({
         onChange={setSource}
       />
       {source === "folder" ? (
-        <>
-          <div className="flex items-center gap-2">
-            <TooltipIconButton
-              label={copy.openParent}
-              size="icon-sm"
-              disabled={!folders || folders.path === "/"}
-              onClick={() =>
-                setPath(folders!.path.replace(/\/[^/]+$/, "") || "/")
-              }
-            >
-              <ArrowUpIcon aria-hidden="true" />
-            </TooltipIconButton>
-            <span
-              className="truncate font-mono text-nested text-muted-foreground"
-              title={folders?.path}
-            >
-              {folders?.path ?? copy.checking}
-            </span>
-          </div>
-          <ul
-            aria-label={copy.folder}
-            className="grid max-h-56 min-h-24 content-start gap-0.5 overflow-y-auto rounded-md bg-muted/40 p-1"
-          >
-            {folders?.git && (
-              <Row
-                name={copy.thisFolder}
-                git
-                selected={picked === folders.path}
-                onClick={() => setPicked(folders.path)}
-              />
-            )}
-            {listed.map((folder) => (
-              <Row
-                key={folder.name}
-                name={folder.name}
-                git={folder.git}
-                selected={picked === inside(folder.name)}
-                onClick={() =>
-                  folder.git
-                    ? setPicked(inside(folder.name))
-                    : setPath(inside(folder.name))
-                }
-              />
-            ))}
-            {folders && !folders.git && listed.length === 0 && (
-              <li className="px-2 py-1 text-meta text-muted-foreground">
-                {copy.noFolders}
-              </li>
-            )}
-          </ul>
-        </>
+        <HostFolderBrowser
+          alias={alias}
+          pick="repository"
+          value={picked}
+          onChange={setPicked}
+        />
       ) : (
         <div className="grid gap-2">
           <Input
@@ -215,51 +137,5 @@ export function MachineProjectStep({
         </Button>
       </div>
     </form>
-  );
-}
-
-/** A repository is picked; any other folder is opened. */
-function Row({
-  name,
-  git,
-  selected,
-  onClick,
-}: {
-  name: string;
-  git: boolean;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const Icon = git ? GitBranchIcon : FolderIcon;
-  return (
-    <li className="min-w-0">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        aria-pressed={git ? selected : undefined}
-        className={cn(
-          "w-full justify-start gap-2 font-normal",
-          selected && "bg-muted",
-        )}
-        onClick={onClick}
-      >
-        <Icon
-          aria-label={git ? copy.gitFolder : undefined}
-          aria-hidden={git ? undefined : true}
-        />
-        <span className="min-w-0 flex-1 truncate text-left">{name}</span>
-        {selected ? (
-          <CheckCircleIcon aria-hidden="true" weight="fill" />
-        ) : (
-          !git && (
-            <CaretRightIcon
-              aria-hidden="true"
-              className="text-muted-foreground"
-            />
-          )
-        )}
-      </Button>
-    </li>
   );
 }

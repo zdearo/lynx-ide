@@ -11,12 +11,13 @@ A project is a git repository registered in Lynx. It appears in the **Projects**
 
 ## Add
 
-**Add project** gives you two paths:
+Under **Add project**, pick the machine in **Machine** (the field only shows when machines are registered; the default is **This computer**) and one of three options, the same on every machine:
 
-- **Browse project**: an existing repository.
-- **Create new project**: an empty repository, made with `git init` in a new folder inside the chosen **Location**.
+- **Open folder**: a git repository that already exists.
+- **Clone repository**: downloads a repository from a **Git URL**.
+- **New project**: an empty repository, made with `git init` in a new folder inside the chosen **Location**.
 
-For a repository on another machine, use **From a remote host**; inside a workspace, **New group…** creates a group there.
+Inside a workspace, **New group…** creates a group there.
 
 ## Organize
 

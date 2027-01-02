@@ -57,6 +57,18 @@ pub async fn create_project(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn clone_project(
+    service: State<'_, WorkspaceService>,
+    parent_path: String,
+    url: String,
+    folder_id: Option<String>,
+) -> Result<Repo, IpcError> {
+    let service = service.inner().clone();
+    run_blocking(move || service.clone_project(&parent_path, &url, folder_id.as_deref())).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn remove_repo(
     service: State<'_, WorkspaceService>,
     remote: State<'_, Arc<RemoteState>>,

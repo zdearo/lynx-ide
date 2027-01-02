@@ -10,6 +10,7 @@ import {
 import { commands, type HostSession } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { errorMessage } from "@/lib/error-message";
+import { useNavigationStore } from "@/navigation/navigation-store";
 import { openHostChat, stopHostChat, useHostChats } from "@/remote/host-chats";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { unwrapRemote } from "@/remote/remote-result";
@@ -19,6 +20,7 @@ import { useTerminalStore } from "@/terminal/terminal-store";
 import { machineCopy as copy } from "@/ui-copy/machines";
 
 const REFRESH_MS = 5000;
+const leaveSettings = () => useNavigationStore.getState().closeSettings();
 
 interface HostPort {
   worktree: string;
@@ -93,7 +95,10 @@ export function MachineRunning({ hostId }: { hostId: string }) {
             name={chat.title}
             kind={chat.kind === "worker" ? copy.worker : copy.chat}
             detail={chat.waiting ? copy.waiting : copy.working}
-            onOpen={() => openHostChat(chat)}
+            onOpen={() => {
+              openHostChat(chat);
+              leaveSettings();
+            }}
             onStop={() => stopHostChat(chat)}
           />
         ))}
@@ -108,7 +113,10 @@ export function MachineRunning({ hostId }: { hostId: string }) {
               detail={copy.usage(terminal.memoryMib, terminal.cpuPercent ?? 0)}
               onOpen={
                 tab &&
-                (() => revealInProject(tab.worktreePath, { sessionId: tab.id }))
+                (() => {
+                  revealInProject(tab.worktreePath, { sessionId: tab.id });
+                  leaveSettings();
+                })
               }
               onStop={() =>
                 void act(() =>
@@ -129,6 +137,7 @@ export function MachineRunning({ hostId }: { hostId: string }) {
             onOpen={() =>
               void act(async () => {
                 revealInProject(entry.worktree);
+                leaveSettings();
                 await openWorktreePreview(entry.worktree, entry.port);
               })
             }

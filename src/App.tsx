@@ -85,9 +85,9 @@ function currentWebviewTarget() {
   }
 }
 
-const RemoteHostWorkspace = lazy(() =>
-  import("@/remote/RemoteHostWorkspace").then((module) => ({
-    default: module.RemoteHostWorkspace,
+const RemotePreviewView = lazy(() =>
+  import("@/remote/RemotePreviewView").then((module) => ({
+    default: module.RemotePreviewView,
   })),
 );
 const BrowserHub = lazy(() =>
@@ -98,7 +98,7 @@ const BrowserHub = lazy(() =>
 
 function App() {
   const activeView = useNavigationStore((state) => state.activeView);
-  const remoteOpen = activeView === "remote";
+  const previewOpen = activeView === "preview";
   const browsersOpen = activeView === "browsers";
   useBrowserRegistrySync();
   const selectedWorktreePath = useWorkspaceStore(
@@ -444,7 +444,7 @@ function App() {
           panelVisible={panelVisible}
           drawerOpen={drawerOpen}
           setDrawerOpen={setDrawerOpen}
-          remoteOpen={remoteOpen}
+          previewOpen={previewOpen}
           browsersOpen={browsersOpen}
           toggleSidebar={toggleSidebar}
         />
@@ -460,7 +460,7 @@ function WorkspaceFrame({
   panelVisible,
   drawerOpen,
   setDrawerOpen,
-  remoteOpen,
+  previewOpen,
   browsersOpen,
   toggleSidebar,
 }: {
@@ -468,7 +468,7 @@ function WorkspaceFrame({
   panelVisible: boolean;
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
-  remoteOpen: boolean;
+  previewOpen: boolean;
   browsersOpen: boolean;
   toggleSidebar: () => void;
 }) {
@@ -485,18 +485,15 @@ function WorkspaceFrame({
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 gap-1.5 pr-1.5 max-[580px]:pt-1.5 max-[580px]:pl-1.5">
-              {wide && <NavigationPanel open={panelVisible} />}
+              {wide && !previewOpen && <NavigationPanel open={panelVisible} />}
               <TerminalWorkspace
                 onToggleSidebar={toggleSidebar}
-                suspended={remoteOpen || browsersOpen}
+                suspended={previewOpen || browsersOpen}
               />
-              {remoteOpen && (
+              {previewOpen && (
                 <div className="surface-block flex min-w-0 flex-1">
                   <Suspense fallback={null}>
-                    <RemoteHostWorkspace
-                      onToggleSidebar={toggleSidebar}
-                      hostsVisible={panelVisible || (!wide && drawerOpen)}
-                    />
+                    <RemotePreviewView />
                   </Suspense>
                 </div>
               )}

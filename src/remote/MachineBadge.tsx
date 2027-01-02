@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { useRemoteStore } from "@/remote/remote-ipc";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 import type { ConnectionStatus } from "@/bindings";
 import { remoteCopy as copy } from "@/ui-copy/remote";
+import { botHostId, isSshWorktreeKey } from "@/remote/worktree-key";
 
 const POLL_MS = 3000;
 /** A blink of the network is not worth a warning. */
@@ -25,6 +27,28 @@ export function HostDot({ phase }: { phase: ConnectionStatus }) {
       )}
     />
   );
+}
+
+/** The machine of a worktree; nothing for one of this computer. */
+export function WorktreeMachine({ path }: { path: string }) {
+  const destination = useWorkspaceStore((state) =>
+    isSshWorktreeKey(path)
+      ? Object.values(state.worktrees)
+          .flat()
+          .find((entry) => entry?.path === path)?.destination
+      : undefined,
+  );
+  return destination ? <MachineBadge {...destination} /> : null;
+}
+
+export function BotMachine({ bot }: { bot: string }) {
+  const hostId = botHostId(bot);
+  const label = useRemoteStore(
+    (state) => state.hosts.find((host) => host.id === hostId)?.label,
+  );
+  return hostId && label ? (
+    <MachineBadge hostId={hostId} label={label} />
+  ) : null;
 }
 
 /** Connects to the machines on screen and keeps their state fresh. */
@@ -63,7 +87,7 @@ export function MachineBadge({
   hostId,
   label,
 }: {
-  id: string;
+  id?: string;
   hostId: string;
   label: string;
 }) {

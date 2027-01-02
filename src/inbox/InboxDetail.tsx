@@ -1,3 +1,4 @@
+import { WorktreeMachine } from "@/remote/MachineBadge";
 import type { HeldTrigger } from "@/bindings";
 import { useHeldTriggerStore } from "@/bots/triggers/held-triggers-store";
 import { toast } from "sonner";
@@ -93,6 +94,7 @@ export function InboxDetail({ selected }: { selected: string }) {
               <span className="flex h-6 items-center rounded-md bg-muted px-2">
                 {item.place}
               </span>
+              <WorktreeMachine path={item.worktree} />
             </p>
           </header>
           {item.held ? (

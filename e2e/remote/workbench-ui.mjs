@@ -220,7 +220,9 @@ try {
       .click();
     const dialog = role("dialog", "New worktree");
     await dialog.getByLabel("Name", { exact: true }).fill(branch);
-    await dialog.getByRole("combobox", { name: "Run on", exact: true }).click();
+    await dialog
+      .getByRole("combobox", { name: "Machine", exact: true })
+      .click();
     await role("option", "Build desktop").click();
     await dialog
       .getByRole("button", { name: "Create worktree", exact: true })
@@ -312,45 +314,45 @@ try {
     .waitFor();
   await canvas.waitFor();
 
-  async function addRemote(action, host, field, input) {
+  async function addRemote(host, option, fill, submit) {
     await sidebar()
       .getByRole("button", { name: "Add project", exact: true })
       .click();
-    await role("button", "From a remote host").click();
-    if (action === "Clone on a remote host")
-      await role("button", "Clone").click();
-    const dialog = role("dialog", action);
-    await dialog.getByRole("combobox", { name: "SSH host" }).click();
+    const dialog = role("dialog", /Add project|Open folder|Clone repository/);
+    await dialog.getByRole("combobox", { name: "Machine" }).click();
     await role("option", host).click();
-    await dialog.getByLabel(field).fill(input);
-    await dialog.getByRole("button", { name: action, exact: true }).click();
+    await dialog.getByRole("button", { name: option }).click();
+    await fill(dialog);
+    await dialog.getByRole("button", { name: submit, exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
   }
   await addRemote(
-    "Open from a remote host",
     "Test server",
-    "Remote path",
-    "/home/dev/web",
+    /^Open folder/,
+    (dialog) => dialog.getByRole("button", { name: "web-app" }).click(),
+    "Add project",
   );
   await sidebar().getByText("Imported web", { exact: true }).waitFor();
   await addRemote(
-    "Clone on a remote host",
     "Build desktop",
-    "Git URL",
-    "https://example.test/repo.git",
+    /^Clone repository/,
+    (dialog) =>
+      dialog.getByLabel("Git URL").fill("https://example.test/repo.git"),
+    "Clone",
   );
   await sidebar().getByText("Analytics", { exact: true }).waitFor();
   await canvas.waitFor();
 
-  await role("button", "Remote").click();
-  await role("heading", "Remote").waitFor();
+  await role("button", "Settings").click();
+  await page.locator('[data-settings-section="machines"]').click();
+  await role("heading", "Machines").waitFor();
   assert.equal(await role("tab", "Git").count(), 0);
   assert.equal(await role("combobox", "Choose checkout").count(), 0);
-  await role("button", "Projects").click();
+  await page.keyboard.press("Escape");
   await canvas.waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "Same Projects row and Team canvas, SSH worktree token through the normal terminal command, no selection theft, normal imported project rows, and independent Remote panel passed.",
+    "Same Projects row and Team canvas, SSH worktree token through the normal terminal command, no selection theft, normal imported project rows, and machine settings passed.",
   );
 } finally {
   await browser?.close();

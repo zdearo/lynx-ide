@@ -61,8 +61,8 @@ export function useAppShortcuts(
         event.stopPropagation();
         return;
       }
-      if (navigation.activeView === "remote") {
-        // The selected local worktree still exists behind Remote, but none
+      if (navigation.activeView === "preview") {
+        // The selected local worktree still exists behind the preview, but none
         // of its terminal or file shortcuts may operate on that hidden view.
         if (action === "openSettings" || action === "toggleSidebar") {
           event.preventDefault();

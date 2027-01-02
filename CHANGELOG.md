@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.16.0
+
+### pt
+
+Máquinas remotas que funcionam como este computador
+
+#### Novidades
+
+- Máquinas em Settings → Machines, em mapa ou lista, com o que está rodando, saúde, previews e terminal de cada uma.
+- Conectar uma máquina é um clique num host do `~/.ssh/config`.
+- Abrir pasta, clonar repositório ou criar projeto do mesmo jeito em qualquer máquina.
+- Clonar um repositório neste computador pelo **Add project**.
+- Bots de um host ganham canais, mensagens privadas entre máquinas, workers na tela, acesso a projetos deste computador e comandos em segundo plano.
+- Conversas em projetos de um host delegam a workers que rodam no próprio host.
+
+#### Melhorias
+
+- A máquina de cada projeto, sessão, item do Inbox e bot aparece no mesmo selo.
+- O worktree criado numa máquina fica selecionado quando pronto.
+- Mensagens para um host fora de alcance ficam na fila até a conexão voltar.
+- A tela Remote saiu: o que ela fazia está em Settings → Machines.
+
+#### Correções
+
+- Agentes instalados no host são encontrados pelo PATH do login.
+- O terminal remoto volta a mostrar o que é digitado.
+
+### en
+
+Remote machines that work like this computer
+
+#### Added
+
+- Machines in Settings → Machines, as a map or a list, with what runs on each one, its health, previews and terminal.
+- Connecting a machine is one click on a host from `~/.ssh/config`.
+- Open a folder, clone a repository or create a project the same way on any machine.
+- Clone a repository on this computer from **Add project**.
+- Bots on a host get channels, private messages across machines, workers on screen, access to projects of this computer and background commands.
+- Conversations in projects on a host delegate to workers that run on that host.
+
+#### Improved
+
+- The machine of every project, session, Inbox item and bot shows in the same badge.
+- A worktree created on a machine is selected when it is ready.
+- Messages to a host out of reach wait in a queue until it is back.
+- The Remote view is gone: what it did is in Settings → Machines.
+
+#### Fixed
+
+- Agents installed on the host are found through the login PATH.
+- The remote terminal shows what you type again.
+
 ## 0.15.0
 
 ### pt
